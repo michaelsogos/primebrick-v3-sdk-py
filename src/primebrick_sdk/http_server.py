@@ -1,0 +1,321 @@
+"""Minimal asyncio HTTP server for python microservices — python port of the
+fabric http-server-boot contract.
+
+The wire behavior IS the contract measured by golden/http-server-boot:
+- GET /health is public BY CONSTRUCTION (before any gate), 200/503 by checks
+- internal provenance gate (enforce / verify-if-present / off) rejects
+  unsigned traffic and cleartext-identity injection with the exact RFC-7807
+  problem shape
+- unmatched routes answer the exact RFC-7807 404
+- handler crashes map to typed RFC-7807 errors (internal_code passthrough)
+
+Scope honesty — the POSITIVE signature verification path (proof-of-possession
+of vault-derived keys) is the internal-trust seam, not this unit: any signed
+request currently fails verification as invalid, which is exactly correct for
+the measured negative paths and honestly incomplete for the positive one
+until that seam lands.
+
+stdlib-first: asyncio streams, no framework, no dependencies.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from typing import Any, Awaitable, Callable, Mapping
+
+try:
+    from primebrick_core.ext_json import dumps as ext_json_dumps
+except ImportError:  # sibling-core resolution seam — same pattern as nats_events
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-core-py" / "src"))
+    from primebrick_core.ext_json import dumps as ext_json_dumps
+
+SIGNING_HEADER_SERVICE = "x-pb-service"
+# Same constant as the reference http-signing chain — replay protection
+# window for signature timestamps.
+SIGNATURE_SKEW_MS = 30_000
+
+# ─── health check ────────────────────────────────────────────────────────────
+
+
+class HealthCheck:
+    """DB-agnostic health aggregation — db ping port plus named custom checks.
+    A throwing check is captured as data, never a crash."""
+
+    def __init__(self, db_ping: Any, custom_checks: Mapping[str, Callable[[], Awaitable[dict]]] | None = None) -> None:
+        self._db_ping = db_ping
+        self._custom = dict(custom_checks or {})
+
+    async def check_db(self) -> dict:
+        try:
+            ok = await self._db_ping.ping()
+            return {"ok": bool(ok)}
+        except Exception:
+            return {"ok": False}
+
+    async def run_all(self) -> dict[str, dict]:
+        results: dict[str, dict] = {"db": await self.check_db()}
+        for name, check in self._custom.items():
+            try:
+                results[name] = await check()
+            except Exception as exc:
+                results[name] = {"ok": False, "error": str(exc) or "Unknown error"}
+        return results
+
+    async def to_response(self, service: str, version: str, url: str | None) -> dict:
+        checks = await self.run_all()
+        ok = all(c.get("ok") for c in checks.values())
+        out: dict[str, Any] = {"ok": ok, "service": service, "version": version}
+        if url is not None:
+            out["url"] = url
+        out["checks"] = checks
+        return out
+
+
+def resolve_http_bind_host() -> str:
+    """One bind-host policy for the whole stack: 0.0.0.0 in production
+    (containers/LB need a reachable IPv4 socket), 127.0.0.1 otherwise —
+    no opt-in, ever."""
+    return "0.0.0.0" if os.environ.get("NODE_ENV") == "production" else "127.0.0.1"
+
+
+# ─── request/response abstractions ───────────────────────────────────────────
+
+
+class HttpRequest:
+    def __init__(self, method: str, target: str, headers: dict[str, str], body: bytes) -> None:
+        self.method = method
+        self.target = target
+        self.headers = headers  # lowercase keys, exact single values
+        self.body = body
+        path, _, query = target.partition("?")
+        self.path = path
+        self.query = query
+
+
+class HttpResponse:
+    """Buffered response — route handlers write through write_head/end,
+    mirroring the reference protocol so the route factory ports cleanly."""
+
+    def __init__(self) -> None:
+        self.status: int | None = None
+        self.headers: dict[str, str] = {}
+        self.body: bytes = b""
+
+    def write_head(self, status: int, headers: Mapping[str, str] | None = None) -> None:
+        self.status = status
+        if headers:
+            self.headers.update(headers)
+
+    def end(self, body: str | bytes) -> None:
+        self.body = body.encode("utf-8") if isinstance(body, str) else body
+
+
+RouteHandler = Callable[[HttpRequest, HttpResponse], Awaitable[bool]]
+
+
+def send_rfc_error(
+    res: HttpResponse,
+    status: int,
+    title: str,
+    detail: str,
+    *,
+    internal_code: str | None = None,
+    instance: str | None = None,
+    severity: str | None = None,
+) -> None:
+    """RFC-7807 problem details — same structure as the reference: key order
+    type/title/status/detail/instance/internal_code/severity, optional keys
+    present only when set, ext-json encoded."""
+    body: dict[str, Any] = {
+        "type": f"https://primebrick.io/errors/{internal_code or 'error'}",
+        "title": title,
+        "status": status,
+        "detail": detail,
+    }
+    if instance is not None:
+        body["instance"] = instance
+    if internal_code is not None:
+        body["internal_code"] = internal_code
+    if severity is not None:
+        body["severity"] = severity
+    res.write_head(status, {"Content-Type": "application/json"})
+    res.end(ext_json_dumps(body))
+
+
+# ─── server ──────────────────────────────────────────────────────────────────
+
+_STATUS_REASONS = {
+    200: "OK",
+    400: "Bad Request",
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "Not Found",
+    500: "Internal Server Error",
+    503: "Service Unavailable",
+}
+
+
+class MicroserviceHttpServer:
+    def __init__(self, server: asyncio.AbstractServer, port: int) -> None:
+        self._server = server
+        sockets = server.sockets or []
+        self.port = sockets[0].getsockname()[1] if sockets else port
+
+    async def close(self) -> None:
+        self._server.close()
+        await self._server.wait_closed()
+
+
+async def create_http_server(
+    *,
+    port: int,
+    service_name: str = "microservice",
+    service_version: str = "unknown",
+    service_url: str | None = None,
+    health_check: HealthCheck | None = None,
+    route_handler: RouteHandler | None = None,
+    identity_exempt_paths: list[str] | None = None,
+    internal_provenance: str = "off",
+) -> MicroserviceHttpServer:
+    """Create the microservice HTTP server — wire behavior measured by the
+    http-server-boot golden surface."""
+    import re
+
+    exempt_res = [re.compile(p) for p in (identity_exempt_paths or [])]
+
+    async def handle(req: HttpRequest, res: HttpResponse) -> None:
+        # Health endpoint — public BY CONSTRUCTION, before every gate.
+        if req.path == "/health" and req.method == "GET":
+            if health_check is not None:
+                payload = await health_check.to_response(service_name, service_version, service_url)
+                res.write_head(200 if payload["ok"] else 503, {"Content-Type": "application/json"})
+                res.end(ext_json_dumps(payload))
+            else:
+                res.write_head(200, {"Content-Type": "application/json"})
+                res.end(
+                    ext_json_dumps(
+                        {"ok": True, "service": service_name, "version": service_version, "url": service_url, "checks": {}}
+                    )
+                )
+            return
+
+        # Internal provenance gate — negative paths only in W9 scope.
+        if internal_provenance != "off" and not any(r.search(req.path) for r in exempt_res):
+            has_signature = isinstance(req.headers.get(SIGNING_HEADER_SERVICE), str)
+            has_cleartext_identity = any(h.startswith("x-user-") for h in req.headers)
+            if not has_signature:
+                if internal_provenance == "enforce" or has_cleartext_identity:
+                    send_rfc_error(
+                        res,
+                        401,
+                        "Unauthorized",
+                        "Internal request missing proof-of-possession signature",
+                        internal_code="AUTH_SIGNATURE_MISSING",
+                        instance=req.path,
+                        severity="HIGH",
+                    )
+                    return
+            else:
+                # Verification ORDER mirrors the reference chain: timestamp
+                # freshness is checked before the signature itself — a stale
+                # or unparseable timestamp is AUTH_SIGNATURE_STALE regardless
+                # of signature validity (30s skew window, same constant).
+                # Positive proof-of-possession verification is the
+                # internal-trust seam — until it lands, a fresh-but-present
+                # signature still cannot verify: AUTH_SIGNATURE_INVALID.
+                ts_raw = req.headers.get("x-pb-timestamp")
+                stale = True
+                if ts_raw is not None:
+                    try:
+                        ts = float(ts_raw)
+                        import time
+
+                        stale = abs(time.time() * 1000 - ts) > SIGNATURE_SKEW_MS
+                    except (TypeError, ValueError):
+                        stale = True
+                send_rfc_error(
+                    res,
+                    401,
+                    "Unauthorized",
+                    "Internal request signature verification failed",
+                    internal_code="AUTH_SIGNATURE_STALE" if stale else "AUTH_SIGNATURE_INVALID",
+                    instance=req.path,
+                    severity="HIGH",
+                )
+                return
+
+        if route_handler is not None:
+            handled = await route_handler(req, res)
+            if handled:
+                return
+
+        send_rfc_error(
+            res,
+            404,
+            "Not Found",
+            f"No route matched {req.method} {req.path}",
+            internal_code="ROUTE_NOT_FOUND",
+            instance=req.path,
+            severity="LOW",
+        )
+
+    async def dispatch(req: HttpRequest, res: HttpResponse) -> None:
+        try:
+            await handle(req, res)
+        except Exception as err:
+            internal_code = getattr(err, "internal_code", None)
+            is_auth_error = internal_code is not None
+            status = getattr(err, "status", None) or (401 if is_auth_error else 500)
+            code = internal_code or "INTERNAL_ERROR"
+            send_rfc_error(
+                res,
+                status,
+                type(err).__name__,
+                str(err) or "An unexpected error occurred",
+                internal_code=code,
+                instance=req.path,
+                severity="HIGH" if status >= 500 else "MEDIUM",
+            )
+
+    async def connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                lines = head.decode("latin-1").split("\r\n")
+                method, target, _version = lines[0].split(" ", 2)
+                headers: dict[str, str] = {}
+                for line in lines[1:]:
+                    if not line:
+                        continue
+                    name, _, value = line.partition(":")
+                    headers[name.strip().lower()] = value.strip()
+                length = int(headers.get("content-length") or 0)
+                body = await reader.readexactly(length) if length else b""
+                req = HttpRequest(method, target, headers, body)
+                res = HttpResponse()
+                await dispatch(req, res)
+                status = res.status or 500
+                reason = _STATUS_REASONS.get(status, "Unknown")
+                payload = res.body
+                head_out = f"HTTP/1.1 {status} {reason}\r\n"
+                for key, value in res.headers.items():
+                    head_out += f"{key}: {value}\r\n"
+                head_out += f"content-length: {len(payload)}\r\nconnection: close\r\n\r\n"
+                writer.write(head_out.encode("latin-1") + payload)
+                await writer.drain()
+                break  # connection: close — one request per connection in v1
+        except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.LimitOverrunError):
+            pass
+        except Exception as exc:  # malformed traffic — never crash the listener
+            print(f"http connection error: {exc}", file=sys.stderr)
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    host = resolve_http_bind_host()
+    server = await asyncio.start_server(connection, host, port)
+    return MicroserviceHttpServer(server, port)
