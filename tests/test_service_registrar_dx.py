@@ -38,6 +38,22 @@ async def make_key_provider():
 class ConnectedFakeNats:
     is_connected = True
 
+    def __init__(self):
+        self.subscriptions = []
+        self.callbacks = {}
+
+    async def subscribe(self, subject, queue="", cb=None, future=None, max_msgs=0, **kwargs):
+        self.subscriptions.append({"subject": subject, "queue": queue, "max_msgs": max_msgs})
+        if cb is not None:
+            self.callbacks[subject] = cb
+        return SimpleNamespace(unsubscribe=self._unsubscribe)
+
+    async def _unsubscribe(self):
+        return None
+
+    async def flush(self):
+        return None
+
 
 BASE_CONFIG = {
     "service_code": "lifecycle_spec",
@@ -49,10 +65,10 @@ BASE_CONFIG = {
 }
 
 
-def make_registrar(config=None, health_check=None):
+def make_registrar(config=None, health_check=None, nc=None, key_provider=None):
     return ServiceRegistrar(
-        ConnectedFakeNats(),
-        None,
+        nc or ConnectedFakeNats(),
+        key_provider,
         {**BASE_CONFIG, **(config or {})},
         health_check,
         pkg_name="@primebrick/dx-service",
@@ -170,7 +186,8 @@ class TestHealthAndRetry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["checks"]["db"], {"ok": False, "error": "connection refused"})
 
     async def test_register_retries_through_failure_and_negative_ack_until_registered(self):
-        registrar = make_registrar()
+        nc = ConnectedFakeNats()
+        registrar = make_registrar(nc=nc)
         calls = []
 
         async def fake_call(nc, key_provider, subject, payload, *, timeout_ms, headers=None):
@@ -193,6 +210,92 @@ class TestHealthAndRetry(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(c[0] == SERVICE_SUBJECTS["REGISTER"] for c in calls))
         self.assertTrue(all(c[2] == service_registrar.REGISTER_REQUEST_TIMEOUT_MS for c in calls))
         self.assertEqual(calls[0][1]["code"], "lifecycle_spec")
+        gateway_subs = [s for s in nc.subscriptions if s["subject"] == SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
+        self.assertEqual(len(gateway_subs), 1)
+        self.assertEqual(gateway_subs[0]["queue"], "")
+
+
+class TestGatewayOnlineWatcher(unittest.IsolatedAsyncioTestCase):
+    async def test_valid_beacon_triggers_one_reregister_after_initial_ack(self):
+        provider = await make_key_provider()
+        nc = ConnectedFakeNats()
+        registrar = make_registrar(nc=nc, key_provider=provider)
+        calls = []
+
+        async def fake_call(nc_arg, key_provider, subject, payload, *, timeout_ms, headers=None):
+            calls.append(payload)
+            return {"registered": True}
+
+        with patch.object(service_registrar, "call_nats", new=fake_call):
+            await registrar.register()
+            self.assertEqual(len(calls), 1)
+            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
+            msg = SimpleNamespace(data=encode_outbound_message(provider, {"at": "2026-01-02T03:04:05.000Z"}))
+            await cb(msg)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0], calls[1])
+
+    async def test_subscription_is_started_once_across_repeated_registers(self):
+        nc = ConnectedFakeNats()
+        registrar = make_registrar(nc=nc)
+
+        async def fake_call(*args, **kwargs):
+            return {"registered": True}
+
+        with patch.object(service_registrar, "call_nats", new=fake_call):
+            await registrar.register()
+            await registrar.register()
+
+        gateway_subs = [s for s in nc.subscriptions if s["subject"] == SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
+        self.assertEqual(len(gateway_subs), 1)
+
+    async def test_malformed_beacon_is_rejected_without_reregister(self):
+        provider = await make_key_provider()
+        nc = ConnectedFakeNats()
+        registrar = make_registrar(nc=nc, key_provider=provider)
+        calls = []
+
+        async def fake_call(*args, **kwargs):
+            calls.append(True)
+            return {"registered": True}
+
+        with patch.object(service_registrar, "call_nats", new=fake_call):
+            await registrar.register()
+            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
+            await cb(SimpleNamespace(data=b"not-a-sealed-extjson-frame"))
+
+        self.assertEqual(len(calls), 1)
+
+    async def test_beacon_during_inflight_reregister_does_not_parallelize(self):
+        provider = await make_key_provider()
+        nc = ConnectedFakeNats()
+        registrar = make_registrar(nc=nc, key_provider=provider)
+        calls = []
+        release = None
+
+        async def fake_call(*args, **kwargs):
+            calls.append(True)
+            if len(calls) == 2:
+                nonlocal release
+                release = asyncio.Event()
+                await release.wait()
+            return {"registered": True}
+
+        import asyncio
+        with patch.object(service_registrar, "call_nats", new=fake_call):
+            await registrar.register()
+            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
+            msg = SimpleNamespace(data=encode_outbound_message(provider, {"at": "2026-01-02T03:04:05.000Z"}))
+            first = asyncio.create_task(cb(msg))
+            while release is None:
+                await asyncio.sleep(0)
+            await cb(msg)
+            self.assertEqual(len(calls), 2)
+            release.set()
+            await first
+
+        self.assertEqual(len(calls), 2)
 
 
 class RequestReplyFakeNats:
