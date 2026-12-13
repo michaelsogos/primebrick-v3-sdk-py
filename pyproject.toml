@@ -1,7 +1,6 @@
-# primebrick-sdk — Python implementation of the Primebrick DAL (sdk mirror).
-# Measured against primebrick-v3-fabric-spec golden vectors, never assumed.
-# Zero runtime dependencies in WP2 (sql-generation is pure text construction —
-# no PostgreSQL driver needed until migration-outcomes).
+# primebrick-sdk — Python implementation of the Primebrick microservice SDK
+# (@primebrick/sdk mirror). Measured against primebrick-v3-fabric-spec golden
+# vectors, never assumed.
 
 [build-system]
 requires = ["setuptools==75.8.0"]
@@ -14,9 +13,11 @@ description = "Python implementation of the Primebrick microservice SDK (sdk mir
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-# Fixed pins only — docs/ai/package-versioning.md. No runtime dependencies
-# yet: the sql-generation surface measures generated text, not execution.
+# Fixed pins only — docs/ai/package-versioning.md.
+# nats-py==2.17.0: the fabric messaging substrate — capability-probed green
+# on all 10 contract-critical capabilities (R6 closure, probes/).
 dependencies = [
+    "nats-py==2.17.0",
 ]
 
 [project.urls]
