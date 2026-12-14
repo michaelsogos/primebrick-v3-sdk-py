@@ -18,6 +18,10 @@ requires-python = ">=3.11"
 # on all 10 contract-critical capabilities (R6 closure, probes/).
 dependencies = [
     "nats-py==2.17.0",
+    # cryptography==51.0.1: hard transitive pin mirroring primebrick-core-py —
+    # service_registrar/shared_config import primebrick_core.fabric_crypto at
+    # module level, so the sdk test/runtime interpreter must carry it.
+    "cryptography==51.0.1",
 ]
 
 [project.urls]
