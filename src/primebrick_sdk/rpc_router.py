@@ -30,6 +30,7 @@ except ImportError:  # sibling-core resolution seam — same pattern as http_ser
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-core-py" / "src"))
     from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
 
+from .api_key import verify_api_key
 from .auth_config import get_auth_config
 from .auth_verify import AuthError, verify_auth_gateway_resolved
 from .http_server import HttpRequest, HttpResponse, send_rfc_error
@@ -201,6 +202,11 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                 "Every non-public endpoint MUST declare RBAC permissions — "
                 'use auth: "public" only for genuinely unauthenticated routes.'
             )
+        if route.auth == "api_key" and not (deps or {}).get("api_key_port"):
+            raise Error(
+                f'makeRpcRouter: route {route.method} {route.path} uses auth "api_key" '
+                'but no apiKeyPort was provided in router deps.'
+            )
         if route.mfa and route.auth != "user":
             raise Error(
                 f"makeRpcRouter: route {route.method} {route.path} declares mfa "
@@ -235,7 +241,20 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
             user = None
             if route.auth == "user":
                 user = await verify_auth_gateway_resolved(req.headers, get_auth_config())
-            # api_key auth kind: separate slice — never silently passes here.
+            elif route.auth == "api_key":
+                dep_port = (deps or {}).get("api_key_port")
+                port = dep_port() if callable(dep_port) else dep_port
+                if port is None:
+                    _send_router_rfc_error(
+                        res,
+                        500,
+                        "Auth Not Initialized",
+                        "Auth dependencies not initialized",
+                        internal_code="AUTH_NOT_INITIALIZED",
+                        instance=path,
+                    )
+                    return True
+                user = await verify_api_key(req.headers, port)
 
             if route.permissions:
                 enforce_rbac(user, list(route.permissions), route.rbac_mode)
