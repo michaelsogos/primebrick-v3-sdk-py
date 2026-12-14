@@ -61,3 +61,19 @@ async def subscribe_config_changed(
         await handler(payload if isinstance(payload, dict) else {})
 
     return await nc.subscribe(CONFIG_CHANGED_SUBJECT, cb=on_message)
+_shared_config_cache: dict[str, Any] | None = None
+
+
+def set_shared_config(config: dict[str, Any]) -> None:
+    """Populate the in-process shared-config cache — the boot sequence fills
+    this after fetch; the traffic chain reads it on every auth-public request."""
+    global _shared_config_cache
+    _shared_config_cache = dict(config)
+
+
+def get_shared_config() -> dict[str, Any]:
+    """Mirror of the reference getSharedConfig: throws when uninitialized —
+    inside the traffic chain that throw is caught fail-open by construction."""
+    if _shared_config_cache is None:
+        raise RuntimeError("Shared config cache is not initialized")
+    return _shared_config_cache

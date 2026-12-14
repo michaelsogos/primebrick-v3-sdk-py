@@ -84,11 +84,12 @@ def resolve_http_bind_host() -> str:
 
 
 class HttpRequest:
-    def __init__(self, method: str, target: str, headers: dict[str, str], body: bytes) -> None:
+    def __init__(self, method: str, target: str, headers: dict[str, str], body: bytes, remote_addr: str | None = None) -> None:
         self.method = method
         self.target = target
         self.headers = headers  # lowercase keys, exact single values
         self.body = body
+        self.remote_addr = remote_addr
         path, _, query = target.partition("?")
         self.path = path
         self.query = query
@@ -304,7 +305,9 @@ async def create_http_server(
                     headers[name.strip().lower()] = value.strip()
                 length = int(headers.get("content-length") or 0)
                 body = await reader.readexactly(length) if length else b""
-                req = HttpRequest(method, target, headers, body)
+                peer = writer.get_extra_info("peername")
+                remote_addr = peer[0] if isinstance(peer, tuple) and peer else None
+                req = HttpRequest(method, target, headers, body, remote_addr)
                 res = HttpResponse()
                 await dispatch(req, res)
                 status = res.status or 500
