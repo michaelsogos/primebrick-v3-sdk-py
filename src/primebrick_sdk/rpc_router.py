@@ -1,0 +1,288 @@
+"""make_rpc_router — python port of the governed RPC route dispatch contract.
+
+The wire behavior IS the contract measured by golden/rpc-route-dispatch:
+- method+path matching with :param segments; method mismatch on an existing
+  path is 405 METHOD_NOT_ALLOWED, never a 404; no path match -> fallthrough
+- success envelope: 200 + ext-json of the handler result (None -> literal
+  null); _control redirect/response escape hatches
+- validation: structural issues[] detection (validator-agnostic) normalized
+  to {path, code, message} rows in extra.issues, detail joined "; "
+- error taxonomy ordering: AuthError 401 passthrough, RbacDenied 403 exact,
+  ValidationError 400 severity HIGH with extra — everything else rethrown
+  to the http-server crash mapping
+- construction-time fail-fast: a misdeclared route never exists
+
+Scope honesty: the auth-chain behaviors (user/api_key verification, RBAC
+enforce, MFA, SSE, traffic enforcement) are separate slices — this module
+implements the mechanical dispatch contract measured on auth:"public"
+routes plus the construction-time declaration validation.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Awaitable, Callable, Mapping
+
+try:
+    from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
+except ImportError:  # sibling-core resolution seam — same pattern as http_server
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-core-py" / "src"))
+    from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
+
+from .auth_verify import AuthError
+from .http_server import HttpRequest, HttpResponse, send_rfc_error
+
+
+class Error(Exception):
+    """The router's generic construction-failure error — the faithful port of
+    the reference's plain `Error` throws: fail-fast declaration violations
+    carry no taxonomy, only the exact message. The name IS contract surface
+    (the golden measures error_name), so it mirrors the reference exactly."""
+
+
+class ValidationError(Exception):
+    """Stable machine code surfaced in the RFC 7807 body — FE error handling
+    keys off internal_code, never off the message."""
+
+    def __init__(self, message: str, internal_code: str = "VALIDATION_ERROR", extra: dict | None = None) -> None:
+        super().__init__(message)
+        self.name = "ValidationError"
+        self.internal_code = internal_code
+        self.extra = extra
+
+
+class RbacDeniedError(Exception):
+    """Raised when the caller lacks the route's permissions."""
+
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(f"RBAC_PERMISSION_DENIED: missing {', '.join(missing)}")
+        self.name = "RbacDeniedError"
+        self.missing = missing
+
+
+class OAuthError(Exception):
+    """RFC 6749/7591 business error — serialized as {error, error_description}."""
+
+    def __init__(self, oauth_error: str, description: str, status: int = 400) -> None:
+        super().__init__(description)
+        self.name = "OAuthError"
+        self.oauth_error = oauth_error
+        self.status = status
+
+
+def to_validation_error(exc: BaseException) -> ValidationError:
+    """Wrap a validator throw into a ValidationError. Schema validators dump
+    their issue list structurally — when the throw carries an issues[] array
+    (zod shape, detected structurally so the SDK stays validator-agnostic),
+    issues become {path, code, message} rows in extra.issues and detail is
+    the joined human summary."""
+    if isinstance(exc, ValidationError):
+        return exc
+    issues = getattr(exc, "issues", None)
+    if isinstance(issues, list) and len(issues) > 0:
+        norm = []
+        for iss in issues:
+            path = iss.get("path") if isinstance(iss, dict) else None
+            norm.append(
+                {
+                    "path": ".".join(str(p) for p in path) if isinstance(path, list) else "",
+                    "code": iss.get("code") if isinstance(iss, dict) and isinstance(iss.get("code"), str) else "invalid",
+                    "message": iss.get("message") if isinstance(iss, dict) and isinstance(iss.get("message"), str) else "invalid value",
+                }
+            )
+        detail = "; ".join(f"{i['path']}: {i['message']}" if i["path"] else i["message"] for i in norm)
+        return ValidationError(detail, "VALIDATION_ERROR", {"issues": norm})
+    return ValidationError(str(exc) if isinstance(exc, Exception) else str(exc))
+
+
+def _send_router_rfc_error(
+    res: HttpResponse,
+    status: int,
+    title: str,
+    detail: str,
+    *,
+    internal_code: str | None = None,
+    instance: str | None = None,
+    severity: str | None = None,
+    extra: dict | None = None,
+) -> None:
+    """The ROUTER's RFC-7807 shape — unlike the boot-level one it carries an
+    `extra` key when present and defaults severity HIGH on 5xx / MEDIUM
+    otherwise. Optional keys absent when unset."""
+    body: dict[str, Any] = {
+        "type": f"https://primebrick.io/errors/{internal_code or 'error'}",
+        "title": title,
+        "status": status,
+        "detail": detail,
+    }
+    if instance is not None:
+        body["instance"] = instance
+    if internal_code is not None:
+        body["internal_code"] = internal_code
+    body["severity"] = severity or ("HIGH" if status >= 500 else "MEDIUM")
+    if extra is not None:
+        body["extra"] = extra
+    res.write_head(status, {"Content-Type": "application/json"})
+    res.end(ext_json_dumps(body))
+
+
+def compile_path(path: str) -> tuple[re.Pattern, list[str]]:
+    """Compile `/api/v1/things/:uuid/probe` into a regex plus the ordered
+    param names — positional extraction, exactly the reference semantics."""
+    param_names: list[str] = []
+    parts = []
+    for segment in path.split("/"):
+        if segment.startswith(":"):
+            param_names.append(segment[1:])
+            parts.append("([^/]+)")
+        else:
+            parts.append(re.escape(segment))
+    return re.compile("^" + "/".join(parts) + "$"), param_names
+
+
+class RpcRoute:
+    def __init__(
+        self,
+        method: str,
+        path: str,
+        handler: Callable[[dict], Awaitable[Any]],
+        *,
+        auth: str = "user",
+        permissions: list[str] | None = None,
+        rbac_mode: str = "any",
+        body: Callable[[Any], Any] | None = None,
+        raw_body: bool = False,
+        traffic: dict | None = None,
+        mfa: dict | None = None,
+    ) -> None:
+        self.method = method
+        self.path = path
+        self.handler = handler
+        self.auth = auth
+        self.permissions = permissions
+        self.rbac_mode = rbac_mode
+        self.body = body
+        self.raw_body = raw_body
+        self.traffic = traffic
+        self.mfa = mfa
+
+
+def _validate_traffic_declaration(route: RpcRoute) -> None:
+    traffic = route.traffic or {}
+    traffic_class = traffic.get("class") or ("auth-public" if route.auth == "public" else "internal" if route.auth == "api_key" else "authed")
+    if traffic_class not in ("auth-public", "authed", "internal", "webhook", "exempt"):
+        raise Error(f'makeRpcRouter: route {route.method} {route.path} declares unknown traffic class "{traffic_class}".')
+    if traffic_class == "exempt":
+        if not traffic.get("exempt_reason"):
+            raise Error(f'makeRpcRouter: route {route.method} {route.path} declares traffic class "exempt" without exempt_reason.')
+        if traffic.get("user_key") or traffic.get("ip_only"):
+            raise Error(f"makeRpcRouter: route {route.method} {route.path} declares exempt traffic with user_key/ip_only — invalid combination.")
+        return
+    if traffic.get("exempt_reason"):
+        raise Error(f'makeRpcRouter: route {route.method} {route.path} declares exempt_reason but traffic class is "{traffic_class}".')
+    if traffic_class == "auth-public":
+        body_capable = route.method in ("POST", "PUT", "PATCH", "DELETE")
+        if not traffic.get("user_key") and traffic.get("ip_only") is not True and body_capable:
+            raise Error(
+                f"makeRpcRouter: route {route.method} {route.path} is auth-public and body-capable; it must declare "
+                "traffic.user_key for credential keying or traffic.ip_only explicitly."
+            )
+        if traffic.get("user_key") and traffic.get("ip_only"):
+            raise Error(f"makeRpcRouter: route {route.method} {route.path} declares both traffic.user_key and traffic.ip_only — invalid combination.")
+        return
+    if traffic.get("user_key") or traffic.get("ip_only"):
+        raise Error(f"makeRpcRouter: route {route.method} {route.path} declares user_key/ip_only outside auth-public — invalid combination.")
+
+
+def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = None) -> Callable[[HttpRequest, HttpResponse], Awaitable[bool]]:
+    """Build a route handler from governed route declarations. Returns True
+    when a route handled the request, False when no path matched. Fails fast
+    at construction time on invalid declarations — an endpoint without
+    permissions that isn't explicitly auth:"public" never exists."""
+    compiled = []
+    for route in routes:
+        if route.auth != "public" and (not route.permissions or len(route.permissions) == 0):
+            raise Error(
+                f"makeRpcRouter: route {route.method} {route.path} has no permissions. "
+                "Every non-public endpoint MUST declare RBAC permissions — "
+                'use auth: "public" only for genuinely unauthenticated routes.'
+            )
+        if route.mfa and route.auth != "user":
+            raise Error(
+                f"makeRpcRouter: route {route.method} {route.path} declares mfa "
+                f'but auth is "{route.auth}". MFA step-up is bound to an authenticated '
+                'user and is only legal on auth: "user" routes.'
+            )
+        _validate_traffic_declaration(route)
+        regex, param_names = compile_path(route.path)
+        compiled.append((route, regex, param_names))
+
+    async def handler(req: HttpRequest, res: HttpResponse) -> bool:
+        path = req.path
+        match = next((c for c in compiled if c[1].match(path) and c[0].method == req.method), None)
+        if match is None:
+            if not any(c[1].match(path) for c in compiled):
+                return False
+            _send_router_rfc_error(
+                res,
+                405,
+                "Method Not Allowed",
+                f"{req.method} not allowed on {path}",
+                internal_code="METHOD_NOT_ALLOWED",
+                instance=path,
+                severity="LOW",
+            )
+            return True
+
+        route, regex, param_names = match
+        try:
+            body: Any = None
+            if route.body is not None or route.raw_body:
+                try:
+                    if route.raw_body:
+                        raw: Any = req.body.decode("utf-8")
+                    else:
+                        raw = ext_json_loads(req.body.decode("utf-8")) if req.body else None
+                    body = route.body(raw) if route.body is not None else raw
+                except Exception as exc:
+                    raise to_validation_error(exc)
+
+            m = regex.match(path)
+            groups = m.groups() if m else ()
+            params = {name: groups[i] for i, name in enumerate(param_names)}
+            query: dict[str, str] = {}
+            if req.query:
+                from urllib.parse import parse_qsl
+
+                query = dict(parse_qsl(req.query, keep_blank_values=True))
+
+            ctx = {"user": None, "params": params, "query": query, "body": body, "req": req, "res": res}
+            result = await route.handler(ctx)
+
+            control = result if isinstance(result, dict) else None
+            if res.status is None and control and control.get("_control") == "redirect" and isinstance(control.get("url"), str):
+                res.write_head(control.get("status") or 302, {"Location": control["url"]})
+                res.end(b"")
+            elif res.status is None and control and control.get("_control") == "response":
+                res.write_head(control.get("status") or 200, {"Content-Type": "application/json"})
+                res.end(ext_json_dumps(control.get("body")))
+            elif res.status is None:
+                res.write_head(200, {"Content-Type": "application/json"})
+                res.end(ext_json_dumps(result))
+            return True
+        except Exception as err:
+            if isinstance(err, OAuthError):
+                res.write_head(err.status, {"Content-Type": "application/json"})
+                res.end(ext_json_dumps({"error": err.oauth_error, "error_description": str(err)}))
+            elif isinstance(err, AuthError):
+                _send_router_rfc_error(res, 401, "Unauthorized", str(err), internal_code=err.internal_code, instance=path)
+            elif isinstance(err, RbacDeniedError):
+                _send_router_rfc_error(res, 403, "Forbidden", "Insufficient permissions", internal_code="RBAC_PERMISSION_DENIED", instance=path)
+            elif isinstance(err, ValidationError):
+                _send_router_rfc_error(res, 400, "Validation Error", str(err), internal_code=err.internal_code, instance=path, severity="HIGH", extra=err.extra)
+            else:
+                raise
+            return True
+
+    return handler
