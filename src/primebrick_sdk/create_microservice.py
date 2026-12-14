@@ -105,8 +105,8 @@ async def create_microservice(
     # must not wall the boot; sealing fails closed at first traffic instead.
     provider = None
     try:
-        reader = SecretVaultReader(dal_pool(), schema)
-        provider = MessageKeyProvider(lambda: reader.read_generations("global", "fabric-message-key"))
+        reader = SecretVaultReader(dal_pool(), "system")
+        provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
         await provider.refresh()
     except Exception:
         provider = None
