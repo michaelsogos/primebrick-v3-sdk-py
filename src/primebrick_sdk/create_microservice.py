@@ -167,8 +167,10 @@ async def create_microservice(
 
     # 13. migration recovery inside the heartbeat health path — the first
     # heartbeat is immediate, so scripted recovery needs no wall-clock wait.
+    recovery_armed = {"value": False}
+
     async def attempt_recovery() -> None:
-        if not migration_state.degraded or engine is None:
+        if not migration_state.degraded or engine is None or not recovery_armed["value"]:
             return
         try:
             await engine.retry_failed_patches(None, schema, "system:heartbeat")
@@ -226,6 +228,7 @@ async def create_microservice(
     except Exception:
         pass
     registrar.start_heartbeat()
+    recovery_armed["value"] = True
 
     # 15. graceful shutdown — cleanup chain parallel, exit code propagates.
     async def close_server() -> None:
