@@ -34,6 +34,7 @@ from .api_key import verify_api_key
 from .auth_config import get_auth_config
 from .auth_verify import AuthError, verify_auth_gateway_resolved
 from .http_server import HttpRequest, HttpResponse, send_rfc_error
+from .mfa_step_up import MfaConsumeUnavailableError, MfaStepUpRequiredError, assert_mfa_step_up, consume_mfa_action_authorization
 from .rbac import RbacDeniedError, enforce_rbac
 
 
@@ -258,6 +259,32 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
 
             if route.permissions:
                 enforce_rbac(user, list(route.permissions), route.rbac_mode)
+
+            if route.mfa:
+                consume = (deps or {}).get("mfa_consume") or consume_mfa_action_authorization
+                try:
+                    await assert_mfa_step_up(req.headers, route.mfa, user, consume)
+                except MfaStepUpRequiredError as e:
+                    _send_router_rfc_error(
+                        res,
+                        403,
+                        "Forbidden",
+                        "MFA step-up verification required",
+                        internal_code=e.internal_code,
+                        instance=path,
+                        extra={"mfa_step_up_required": True, "action": e.action, "target_resource": e.target_resource},
+                    )
+                    return True
+                except MfaConsumeUnavailableError as e:
+                    _send_router_rfc_error(
+                        res,
+                        503,
+                        "Service Unavailable",
+                        str(e),
+                        internal_code="MFA_CONSUME_UNAVAILABLE",
+                        instance=path,
+                    )
+                    return True
 
             body: Any = None
             if route.body is not None or route.raw_body:
