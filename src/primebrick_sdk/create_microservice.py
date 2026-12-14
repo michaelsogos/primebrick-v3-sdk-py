@@ -193,7 +193,7 @@ async def create_microservice(
         if migration_state.degraded and migration_state.last_error:
             migration_check["error"] = migration_state.last_error
         checks["db_migration"] = migration_check
-        return checks
+        return {"http_healthy": all(c.get("ok") for c in checks.values()), "checks": checks}
 
     # 14. registration — endpoints carry auto-declared entities/events.
     entity_decls = list(getattr(route_handler, "entity_decls", None) or getattr(route_handler, "entityDecls", []) or [])
