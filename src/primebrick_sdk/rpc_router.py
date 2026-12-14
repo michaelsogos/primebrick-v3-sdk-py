@@ -150,6 +150,7 @@ class RpcRoute:
         raw_body: bool = False,
         traffic: dict | None = None,
         mfa: dict | None = None,
+        streaming: str | None = None,
     ) -> None:
         self.method = method
         self.path = path
@@ -161,6 +162,7 @@ class RpcRoute:
         self.raw_body = raw_body
         self.traffic = traffic
         self.mfa = mfa
+        self.streaming = streaming
 
 
 def _validate_traffic_declaration(route: RpcRoute) -> None:
@@ -307,6 +309,34 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                 query = dict(parse_qsl(req.query, keep_blank_values=True))
 
             ctx = {"user": user, "params": params, "query": query, "body": body, "req": req, "res": res}
+            if route.streaming == "sse":
+                # Lazy writer — writeHead(200, SSE_HEADERS) fires on the FIRST
+                # send/close, never at construction: the handler can still
+                # write custom headers before the first event goes out.
+                from .sse_writer import create_sse_writer
+
+                inner: list = []
+
+                def _writer():
+                    if not inner:
+                        inner.append(create_sse_writer(res))
+                    return inner[0]
+
+                class _LazySse:
+                    def send(self, event):
+                        _writer().send(event)
+
+                    def comment(self, text):
+                        _writer().comment(text)
+
+                    def close(self):
+                        _writer().close()
+
+                    @property
+                    def closed(self):
+                        return inner[0].closed if inner else False
+
+                ctx["sse"] = _LazySse()
             result = await route.handler(ctx)
 
             control = result if isinstance(result, dict) else None
