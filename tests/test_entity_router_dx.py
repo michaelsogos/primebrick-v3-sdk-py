@@ -76,3 +76,53 @@ class TestChrome(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestExtendedOps(unittest.TestCase):
+    def test_bulk_items_ok(self):
+        from primebrick_sdk.entity_router import parse_bulk_items
+
+        items = parse_bulk_items({"items": [{"uuid": "123e4567-e89b-42d3-a456-426614174000", "version": 3}]})
+        self.assertEqual(items[0]["version"], 3)
+
+    def test_bulk_items_empty_rejected(self):
+        from primebrick_sdk.entity_router import parse_bulk_items
+
+        with self.assertRaises(ValidationError) as cm:
+            parse_bulk_items({"items": []})
+        self.assertIn("1..100 items", str(cm.exception))
+
+    def test_bulk_items_bool_version_rejected(self):
+        from primebrick_sdk.entity_router import parse_bulk_items
+
+        with self.assertRaises(ValidationError):
+            parse_bulk_items({"items": [{"uuid": "123e4567-e89b-42d3-a456-426614174000", "version": True}]})
+
+    def test_bulk_update_allowlist(self):
+        from primebrick_sdk.entity_router import parse_bulk_update
+
+        with self.assertRaises(ValidationError) as cm:
+            parse_bulk_update({"items": [{"uuid": "123e4567-e89b-42d3-a456-426614174000", "version": 1}], "set": {"version": 2}}, {"name"}, None)
+        self.assertIn("not a bulk-editable column", str(cm.exception))
+
+    def test_duplicate_body_invalid(self):
+        from primebrick_sdk.entity_router import default_duplicate_body
+
+        with self.assertRaises(ValidationError):
+            default_duplicate_body({"uuids": []})
+
+    def test_check_exists_group_match(self):
+        from primebrick_sdk.entity_router import validate_check_exists_filters
+
+        meta = {"uid": "uuid", "columns": [{"key": "email", "uniques": ["primary"]}, {"key": "tenant_id", "uniques": ["primary"]}]}
+        out = validate_check_exists_filters(meta, [{"field": "email", "op": "=", "value": "x"}, {"field": "tenant_id", "op": "=", "value": "y"}])
+        self.assertEqual(len(out), 2)
+
+    def test_check_exists_member_op_not_equality(self):
+        from primebrick_sdk.entity_router import validate_check_exists_filters
+
+        meta = {"uid": "uuid", "columns": [{"key": "email", "uniques": ["primary"]}]}
+        with self.assertRaises(ValidationError) as cm:
+            validate_check_exists_filters(meta, [{"field": "email", "op": "!=", "value": "x"}])
+        self.assertIn("exact-match only", str(cm.exception))

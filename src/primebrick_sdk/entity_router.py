@@ -183,6 +183,125 @@ def parse_reasons(query_pairs: list[tuple[str, str]]) -> dict[str, str] | None:
     return out if seen else None
 
 
+def _as_version(v):
+    """ext-json integers arrive as python int — the reference accepts bigint
+    or plain integer >= 0 and normalizes to the service's number contract."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, float) and v == int(v) and v >= 0:
+        return int(v)
+    return None
+
+
+def parse_bulk_items(body):
+    items = body.get("items") if isinstance(body, dict) else None
+    if isinstance(items, list):
+        parsed = [
+            {
+                "uuid": i.get("uuid") if isinstance(i, dict) else None,
+                "version": _as_version(i.get("version") if isinstance(i, dict) else None),
+            }
+            for i in items
+        ]
+    else:
+        parsed = []
+    if (
+        len(parsed) < 1
+        or len(parsed) > 100
+        or not all(isinstance(i["uuid"], str) and UUID_PARAM_RE.match(i["uuid"]) and i["version"] is not None for i in parsed)
+    ):
+        raise ValidationError("Body must be { items: [{ uuid, version }] } — 1..100 items")
+    return parsed
+
+
+def parse_bulk_update(body, allowlist, meta):
+    items = parse_bulk_items(body)
+    setobj = body.get("set") if isinstance(body, dict) else None
+    if not isinstance(setobj, dict) or len(setobj) == 0:
+        raise ValidationError("Body must carry a non-empty { set: { col: value } } object")
+    if allowlist is not None:
+        for k in setobj:
+            if k not in allowlist:
+                raise ValidationError(
+                    f"set.{k} is not a bulk-editable column (audited/managed/immutable/calculated, uid or version are excluded)"
+                )
+    return {"items": items, "set": setobj}
+
+
+def default_duplicate_body(body):
+    uuids = body.get("uuids") if isinstance(body, dict) else None
+    if (
+        not isinstance(uuids, list)
+        or len(uuids) < 1
+        or len(uuids) > 100
+        or not all(isinstance(u, str) and UUID_PARAM_RE.match(u) for u in uuids)
+    ):
+        raise ValidationError("Body must be { uuids: string[] } — 1..100 uuids")
+    return {"uuids": uuids}
+
+
+def derive_check_exists_groups(meta):
+    groups = {}
+    for col in meta.get("columns") or []:
+        for key in col.get("uniques") or []:
+            groups.setdefault(key, set()).add(col["key"])
+    return groups
+
+
+def validate_check_exists_filters(meta, filters):
+    if not isinstance(filters, list) or len(filters) == 0:
+        raise ValidationError(
+            "check-exists requires filters[i][field]/[op]/[value] — the equality set must match a unique group"
+        )
+    uid = meta.get("uid") or "uuid"
+    members = []
+    out = []
+    uid_exclusions = 0
+    for raw in filters:
+        if not isinstance(raw, dict) or not isinstance(raw.get("field"), str):
+            raise ValidationError("check-exists filters must be { field, op, value } objects")
+        op = raw.get("op") if isinstance(raw.get("op"), str) and len(raw.get("op")) > 0 else "="
+        if raw["field"] == uid:
+            if op != "!=":
+                raise ValidationError(
+                    f'check-exists: the uid filter "{uid}" is the self-exclusion of an update surface — operator must be "!=", never "{op}"'
+                )
+            uid_exclusions += 1
+            if uid_exclusions > 1:
+                raise ValidationError("check-exists: at most one uid self-exclusion filter is allowed")
+            out.append({"field": raw["field"], "op": op, "value": raw.get("value")})
+            continue
+        if op != "=":
+            raise ValidationError(
+                f'check-exists: member filter "{raw["field"]}" uses "{op}" — an availability probe is exact-match only ("=")'
+            )
+        members.append({"field": raw["field"], "op": op, "value": raw.get("value")})
+        out.append({"field": raw["field"], "op": op, "value": raw.get("value")})
+    field_set = {m["field"] for m in members}
+    if len(field_set) != len(members):
+        raise ValidationError("check-exists: duplicate member filters — each group column appears exactly once")
+    groups = derive_check_exists_groups(meta)
+    for participants in groups.values():
+        if field_set == participants:
+            return out
+    known = ["{" + ", ".join(sorted(p)) + "}" for p in groups.values()]
+    raise ValidationError(
+        f"check-exists: the equality field set {{{', '.join(sorted(field_set))}}} matches no unique group"
+        + (f" — one of {', '.join(known)} is required" if len(known) > 0 else " — this entity serves no uniques groups")
+    )
+
+
+def _num_or_none(raw):
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def require_uuid_param(value: str | None) -> str:
     if not value or not UUID_PARAM_RE.match(value):
         raise ValidationError("Request validation failed")
@@ -350,6 +469,56 @@ def make_entity_router(config: dict) -> Callable:
 
     push("list", "GET", f"{base}/list", list_handler)
 
+    async def audit_handler(ctx):
+        uuid = require_uuid_param(ctx["params"]["uuid"])
+        parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
+        page_raw = _num_or_none(parsed.get("page"))
+        limit_raw = _num_or_none(parsed.get("limit"))
+        page = max(1, int(page_raw) if page_raw else 1)
+        limit = min(50, max(1, int(limit_raw) if limit_raw else 50))
+        return await service["audit"](uuid, page, limit)
+
+    push("audit", "GET", f"{base}/:uuid/audit", audit_handler)
+
+    # audit-actors — capability-derived registration (service exposes it only
+    # when audit columns exist), gated on the list permission. MUST precede
+    # /:uuid — literal segments before param captures.
+    if config.get("permissions", {}).get("list") and callable(service.get("audit_actors")):
+        registered.add("audit_actors")
+
+        async def audit_actors_handler(ctx):
+            parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
+            page_raw = _num_or_none(parsed.get("page"))
+            size_raw = _num_or_none(parsed.get("page_size"))
+            q = {"page": max(1, int(page_raw) if page_raw else 1)}
+            if size_raw:
+                q["page_size"] = int(size_raw)
+            if isinstance(parsed.get("search"), str):
+                q["search"] = parsed["search"]
+            result = await service["audit_actors"](q)
+            return result if result is not None else {"items": [], "page": 1, "page_size": 100, "total": 0}
+
+        routes.append(RpcRoute("GET", f"{base}/audit-actors", audit_actors_handler, auth="user", permissions=list(config["permissions"]["list"])))
+
+    # check-exists — derived unique-probe: registers iff the service implements
+    # it AND served meta carries at least one uniques group. Gated on list.
+    meta_obj = config.get("meta")
+    if (
+        config.get("permissions", {}).get("list")
+        and meta_obj
+        and callable(service.get("check_exists"))
+        and len(derive_check_exists_groups(meta_obj)) > 0
+    ):
+        registered.add("check_exists")
+
+        async def check_exists_handler(ctx):
+            parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
+            filters = validate_check_exists_filters(meta_obj, parsed.get("filters"))
+            exists = await service["check_exists"](filters)
+            return {"available": not exists}
+
+        routes.append(RpcRoute("GET", f"{base}/check-exists", check_exists_handler, auth="user", permissions=list(config["permissions"]["list"])))
+
     async def get_handler(ctx):
         return await service["get"](require_uuid_param(ctx["params"]["uuid"]))
 
@@ -388,24 +557,36 @@ def make_entity_router(config: dict) -> Callable:
     async def duplicate_handler(ctx):
         return await service["duplicate"](ctx["body"]["uuids"])
 
-    push_with_body("duplicate", "POST", f"{base}/duplicate", duplicate_handler, lambda raw: raw)
+    push_with_body("duplicate", "POST", f"{base}/duplicate", duplicate_handler, default_duplicate_body)
 
     async def bulk_delete_handler(ctx):
         return await service["bulk_delete"](ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
 
-    push_with_body("bulkDelete", "POST", f"{base}/bulk-delete", bulk_delete_handler, lambda raw: raw)
+    push_with_body("bulkDelete", "POST", f"{base}/bulk-delete", bulk_delete_handler, parse_bulk_items)
 
     async def bulk_restore_handler(ctx):
         return await service["bulk_restore"](ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
 
-    push_with_body("bulkRestore", "POST", f"{base}/bulk-restore", bulk_restore_handler, lambda raw: raw)
+    push_with_body("bulkRestore", "POST", f"{base}/bulk-restore", bulk_restore_handler, parse_bulk_items)
 
     async def bulk_update_handler(ctx):
-        items = ctx["body"]["items"]
-        merged = [{**i, **ctx["body"]["set"]} for i in items]
+        merged = [{**i, **ctx["body"]["set"]} for i in ctx["body"]["items"]]
         return await service["bulk_update"](merged)
 
-    push_with_body("bulkUpdate", "POST", f"{base}/bulk-update", bulk_update_handler, lambda raw: raw)
+    meta = config.get("meta")
+    bulk_set_allowlist = None
+    if meta and meta.get("columns"):
+        bulk_set_allowlist = {
+            c["key"]
+            for c in meta["columns"]
+            if not c.get("audited") and not c.get("managed") and not c.get("immutable") and not c.get("kind")
+            and c["key"] != meta.get("uid") and c["key"] != "version"
+        }
+
+    def bulk_update_body(raw):
+        return parse_bulk_update(raw, bulk_set_allowlist, meta)
+
+    push_with_body("bulkUpdate", "POST", f"{base}/bulk-update", bulk_update_handler, bulk_update_body)
 
     async def delete_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
