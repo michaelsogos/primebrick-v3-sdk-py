@@ -151,6 +151,7 @@ class RpcRoute:
         traffic: dict | None = None,
         mfa: dict | None = None,
         streaming: str | None = None,
+        body_format: str | None = None,
     ) -> None:
         self.method = method
         self.path = path
@@ -163,6 +164,7 @@ class RpcRoute:
         self.traffic = traffic
         self.mfa = mfa
         self.streaming = streaming
+        self.body_format = body_format
 
 
 def _validate_traffic_declaration(route: RpcRoute) -> None:
@@ -190,6 +192,26 @@ def _validate_traffic_declaration(route: RpcRoute) -> None:
         return
     if traffic.get("user_key") or traffic.get("ip_only"):
         raise Error(f"makeRpcRouter: route {route.method} {route.path} declares user_key/ip_only outside auth-public — invalid combination.")
+
+
+def _derive_traffic_class(route: "RpcRoute") -> str:
+    traffic = route.traffic or {}
+    return traffic.get("class") or ("auth-public" if route.auth == "public" else "internal" if route.auth == "api_key" else "authed")
+
+
+_extractor_errors_logged: set[str] = set()
+_UNDEFINED = object()
+
+
+def _parse_cookie_header(cookie: str | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if not cookie:
+        return out
+    for part in cookie.split(";"):
+        name, _, value = part.partition("=")
+        if name.strip():
+            out[name.strip()] = value.strip()
+    return out
 
 
 def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = None) -> Callable[[HttpRequest, HttpResponse], Awaitable[bool]]:
@@ -239,6 +261,103 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
 
         route, regex, param_names = match
         try:
+            # ── Traffic enforcement runs FIRST in the mandatory chain, before
+            # auth — and only for the auth-public class; every other class is
+            # deferred in the reference itself (logged once, never consumed).
+            traffic_class = _derive_traffic_class(route)
+            traffic_input: dict[str, Any] | None = None
+            if traffic_class == "auth-public":
+                try:
+                    from .traffic import derive_traffic_ip_key, read_security_rate_limit_config
+                    from .shared_config import get_shared_config
+
+                    user_key = None
+                    extractor = (route.traffic or {}).get("user_key")
+                    if extractor:
+                        raw_body = req.body.decode("utf-8") if req.body else ""
+                        parsed_body: Any = _UNDEFINED
+                        if raw_body:
+                            try:
+                                parsed_body = ext_json_loads(raw_body)
+                            except Exception:
+                                parsed_body = _UNDEFINED
+                            # body_format:"form" keying visibility — the canonical
+                            # OAuth shape is urlencoded, never JSON; mirrors the
+                            # validation-stage condition byte-for-byte.
+                            if (
+                                parsed_body is _UNDEFINED
+                                and route.body_format == "form"
+                                and "json" not in (req.headers.get("content-type") or "")
+                            ):
+                                from urllib.parse import parse_qsl
+
+                                parsed_body = dict(parse_qsl(raw_body, keep_blank_values=True))
+                        if parsed_body is _UNDEFINED:
+                            parsed_body = None
+                        try:
+                            m = regex.match(path)
+                            groups = m.groups() if m else ()
+                            extractor_params = {name: groups[i] for i, name in enumerate(param_names)}
+                            query_for_extractor: dict[str, str] = {}
+                            if req.query:
+                                from urllib.parse import parse_qsl as _pqs
+
+                                query_for_extractor = dict(_pqs(req.query, keep_blank_values=True))
+                            user_key = (
+                                extractor(
+                                    {
+                                        "body": parsed_body,
+                                        "headers": req.headers,
+                                        "cookies": _parse_cookie_header(req.headers.get("cookie")),
+                                        "query": query_for_extractor,
+                                        "params": extractor_params,
+                                    }
+                                )
+                                or None
+                            )
+                        except Exception:
+                            extractor_key = f"{route.method} {route.path}"
+                            if extractor_key not in _extractor_errors_logged:
+                                _extractor_errors_logged.add(extractor_key)
+                                import sys
+
+                                print(
+                                    "traffic user_key extractor failed; falling back to IP-only counting",
+                                    file=sys.stderr,
+                                )
+                            user_key = None
+                    config = read_security_rate_limit_config(get_shared_config())
+                    ip_key = derive_traffic_ip_key(req.remote_addr, req.headers.get("x-forwarded-for"), config)
+                    traffic_input = {
+                        "traffic_class": traffic_class,
+                        "route_pattern": f"{route.method} {route.path}",
+                        "ip_key": ip_key["ip_key"],
+                        "user_key": user_key,
+                    }
+                    dep_port = (deps or {}).get("traffic_port")
+                    port = dep_port() if callable(dep_port) else dep_port
+                    if port is None:
+                        raise RuntimeError("traffic port is not initialized")
+                    verdict = await port.consume(traffic_input)
+                    if not verdict.get("allowed"):
+                        res.headers["Retry-After"] = str(verdict.get("retry_after_sec"))
+                        _send_router_rfc_error(
+                            res,
+                            429,
+                            "Too Many Requests",
+                            "Rate limit exceeded",
+                            internal_code="rate_limited",
+                            instance=path,
+                            severity="MEDIUM",
+                        )
+                        return True
+                except Exception:
+                    # Fail-open is contractual: a traffic-layer failure never
+                    # denies a request — the denial path above is the only one.
+                    import sys
+
+                    print("traffic rate-limit check failed; request allowed fail-open", file=sys.stderr)
+
             # ── Mandatory middleware chain: auth resolution THEN RBAC enforce,
             # before the body parse — inseparable by construction on user routes.
             user = None
@@ -349,6 +468,22 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
             elif res.status is None:
                 res.write_head(200, {"Content-Type": "application/json"})
                 res.end(ext_json_dumps(result))
+            # Success reward — the rate-limit user bucket resets on a 2xx with
+            # an extracted user_key unless the declaration suppresses it
+            # (designs answering 200 {"verified":false}). Reward failure is
+            # fail-open, never a denial.
+            if traffic_input is not None and traffic_input.get("user_key"):
+                traffic_decl = route.traffic or {}
+                if traffic_decl.get("success_reward") is not False and res.status is not None and 200 <= res.status < 300 and res.ended:
+                    try:
+                        dep_port = (deps or {}).get("traffic_port")
+                        port = dep_port() if callable(dep_port) else dep_port
+                        if port is not None:
+                            await port.reward(traffic_input)
+                    except Exception:
+                        import sys
+
+                        print("traffic rate-limit reward failed; continuing fail-open", file=sys.stderr)
             return True
         except Exception as err:
             if isinstance(err, OAuthError):
