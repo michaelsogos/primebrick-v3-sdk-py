@@ -56,7 +56,54 @@ LEVEL_ORDER = {"debug": 10, "info": 20, "done": 25, "warn": 30, "error": 40}
 
 TAG_COLUMN_WIDTH = 26
 
-_state: dict[str, "str | None"] = {"level": "info", "format": "pretty", "service": "app", "version": None}
+
+def _detect_package_identity() -> dict:
+    """Derive service identity from the nearest package artifact, walking up
+    from the entry file — python mirror of the TS detectPackageIdentity
+    doctrine. pyproject.toml is the pythonic artifact and wins at the same
+    level; package.json is honored as fallback for hybrid fixture trees.
+    Derived once at import — the tag never flips mid-boot."""
+    import sys as _sys
+    from pathlib import Path
+
+    entry = Path(_sys.argv[0]).resolve().parent if _sys.argv and _sys.argv[0] else Path.cwd()
+    current = entry
+    for _ in range(8):
+        pyproject = current / "pyproject.toml"
+        if pyproject.exists():
+            try:
+                import tomllib
+
+                data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+                proj = data.get("project", {})
+                if proj.get("name"):
+                    return {"service": str(proj["name"]), "version": str(proj.get("version")) if proj.get("version") else None}
+            except Exception:
+                pass
+        pkg = current / "package.json"
+        if pkg.exists():
+            try:
+                import json as _json  # standards-exempt: ext-json — local package.json identity read, never wire traffic; the codec dependency would be circular here
+
+                data = _json.loads(pkg.read_text(encoding="utf-8"))
+                if data.get("name"):
+                    return {"service": str(data["name"]), "version": str(data["version"]) if data.get("version") else None}
+            except Exception:
+                pass
+        if current.parent == current:
+            break
+        current = current.parent
+    return {"service": "app", "version": None}
+
+
+_DETECTED = _detect_package_identity()
+
+_state: dict[str, "str | None"] = {
+    "level": "info",
+    "format": "pretty",
+    "service": _DETECTED["service"],
+    "version": _DETECTED["version"],
+}
 
 
 def set_log_options(opts: dict) -> None:

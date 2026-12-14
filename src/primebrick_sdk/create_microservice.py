@@ -18,6 +18,7 @@ from .config_loader import ConfigLoader
 from .env_validator import require_env
 from .graceful_shutdown import GracefulShutdown
 from .http_server import HealthCheck, create_http_server
+from .logger import logger
 from .message_key_provider import MessageKeyProvider
 from .rpc_router import compose_route_handlers
 from .secret_vault import SecretVaultReader
@@ -65,8 +66,11 @@ async def create_microservice(
     internal_provenance: str,
     endpoints: dict[str, str],
     db_patches: dict[str, Any] | None = None,
+    db_banner: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
+    logger.info(f"Starting {service_name} microservice...", {"tags": ["core"]})
+
     # 1. closed-set env preflight — before any side effect.
     require_env(env_schema or {})
 
@@ -76,6 +80,13 @@ async def create_microservice(
 
     # 2. DAL init — first boot side effect.
     init_dal()  # standards-exempt: dal-gateway — boot orchestrator invokes the injected port; this IS the sanctioned seam
+
+    if db_banner is not None:
+        try:
+            banner = await db_banner()
+            logger.done(f"{banner['name']} {banner.get('version') or 'unknown'} connected ({banner['url']})", {"tags": ["core"]})
+        except Exception:
+            logger.warn("Database banner probe failed (connection up? /health will report)", {"tags": ["core"]})
 
     # 3. migration step — before ANY config table read.
     engine = None
@@ -91,7 +102,12 @@ async def create_microservice(
     # 4. module configuration — from the scripted config repository port.
     repo = config_repository_adapter()
     loader = ConfigLoader(repo)
-    await loader.load()
+    try:
+        loaded = await loader.load()
+        logger.done(f"Module configuration loaded — {len(loaded)} keys found ({schema}.config_entries)", {"tags": ["core"]})
+    except Exception as error:
+        logger.error("Failed to load config (non-fatal — table may be empty)", {"tags": ["core"], "error": str(error)})
+        raise
     nats_url = loader.require("nats_url")
     service_base_url = loader.require("service_base_url")
     be_base_url = loader.require("be_base_url")
@@ -99,7 +115,12 @@ async def create_microservice(
 
     # 5. auth settings.
     init_auth_config(auth_config_port())
-    await load_auth_config()
+    try:
+        await load_auth_config()
+        logger.done("Auth settings resolved", {"tags": ["core"]})
+    except Exception as error:
+        logger.error("Failed to load auth config (non-fatal — config table may be empty)", {"tags": ["core"], "error": str(error)})
+        raise
 
     # 6. vault boot refresh — tolerant by construction: key material absence
     # must not wall the boot; sealing fails closed at first traffic instead.
@@ -110,6 +131,8 @@ async def create_microservice(
         await provider.refresh()
     except Exception:
         provider = None
+    if provider is None:
+        logger.warn("fabric message-key material not readable yet — reactive self-heal will retry on first traffic", {"tags": ["core"]})
 
     # 7. NATS connect.
     import nats
@@ -118,7 +141,12 @@ async def create_microservice(
 
     # 8. shared config — best effort.
     try:
-        await fetch_shared_config(nc, provider)
+        shared = await fetch_shared_config(nc, provider)
+        global_keys = [k for k in ("redis_url", "telemetry") if isinstance(shared, dict) and shared.get(k)]
+        logger.done(
+            f"Global configuration received from BE — {len(global_keys)} keys found ({', '.join(global_keys) or 'none'})",
+            {"tags": ["core"]},
+        )
     except Exception:
         pass
 
@@ -164,6 +192,8 @@ async def create_microservice(
         route_handler=gated_handler,
         internal_provenance=internal_provenance,
     )
+
+    logger.done(f"Listening on {service_base_url}", {"tags": ["core"]})
 
     # 13. migration recovery inside the heartbeat health path — the first
     # heartbeat is immediate, so scripted recovery needs no wall-clock wait.

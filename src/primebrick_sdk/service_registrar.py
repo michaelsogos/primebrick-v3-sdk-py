@@ -6,13 +6,13 @@ heartbeat is immediate-first and fire-and-forget, unregister is fire-and-forget.
 The crypto/envelope primitives are reused from nats_events.py and core-py —
 never re-implemented here.
 """
-# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
 import asyncio
 import sys
 from contextlib import suppress
+from .logger import logger
 from typing import Any, Awaitable, Callable
 
 from primebrick_core.ext_json import loads as ext_json_loads
@@ -244,16 +244,16 @@ class ServiceRegistrar:
         try:
             decode_inbound_message(self._key_provider, msg.data)
         except Exception as exc:
-            print(f"service.gateway_online frame rejected: {exc}", file=sys.stderr)
+            logger.error(f"service.gateway_online frame rejected: {exc}")
             return
         if self._reregister_in_progress:
             return
         self._reregister_in_progress = True
         try:
-            print("API gateway announced restart — re-registering", file=sys.stderr)
+            logger.info("API gateway announced restart — re-registering")
             await self.register()
         except Exception as exc:
-            print(f"gateway-online re-registration failed: {exc}", file=sys.stderr)
+            logger.error(f"gateway-online re-registration failed: {exc}")
         finally:
             self._reregister_in_progress = False
 
@@ -294,9 +294,9 @@ class ServiceRegistrar:
                     # still-unsubscribed service.
                     await self._watch_gateway_restarts()
                     return
-                print(f"service.register rejected by BE — {ack.get('error') if isinstance(ack, dict) else 'no ack'} — retrying in 5s", file=sys.stderr)
+                logger.warn(f"service.register rejected by BE — {ack.get('error') if isinstance(ack, dict) else 'no ack'} — retrying in 5s")
             except Exception as exc:
-                print(f"service.register attempt {attempt + 1} in 5s ({exc})", file=sys.stderr)
+                logger.warn(f"service.register attempt {attempt + 1} in 5s ({exc})")
             attempt += 1
             await asyncio.sleep(REGISTER_RETRY_BACKOFF_SECONDS)
 
@@ -310,7 +310,7 @@ class ServiceRegistrar:
                 self._base_payload(verdict),
             )
         except Exception as exc:
-            print(f"Heartbeat error for {self.config.get('service_code') or self.config.get('code')}: {exc}", file=sys.stderr)
+            logger.error(f"Heartbeat error for {self.config.get('service_code') or self.config.get('code')}: {exc}")
 
     async def _heartbeat_loop(self) -> None:
         await self.send_heartbeat()
