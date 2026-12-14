@@ -17,6 +17,7 @@ until that seam lands.
 
 stdlib-first: asyncio streams, no framework, no dependencies.
 """
+# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 

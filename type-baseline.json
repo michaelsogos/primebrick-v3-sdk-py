@@ -1,0 +1,25 @@
+{
+  "violations": [
+    "src/primebrick_sdk/create_microservice.py:Argument 2 to \"ServiceRegistrar\" has incompatible type \"MessageKeyProvider | None\"; expected \"MessageKeyProvider\"[arg-type]",
+    "src/primebrick_sdk/create_microservice.py:Argument 2 to \"fetch_shared_config\" has incompatible type \"MessageKeyProvider | None\"; expected \"MessageKeyProvider\"[arg-type]",
+    "src/primebrick_sdk/entity_router.py:Argument 1 to \"validate_action_chrome\" has incompatible type \"object\"; expected \"str | None\"[arg-type]",
+    "src/primebrick_sdk/entity_router.py:Argument 2 to \"validate_action_chrome\" has incompatible type \"object\"; expected \"str | None\"[arg-type]",
+    "src/primebrick_sdk/entity_router.py:Argument 3 to \"validate_action_chrome\" has incompatible type \"object\"; expected \"str | None\"[arg-type]",
+    "src/primebrick_sdk/export_engine.py:Argument 1 to \"apply_timezone\" has incompatible type \"Any | None\"; expected \"datetime | str\"[arg-type]",
+    "src/primebrick_sdk/graceful_shutdown.py:Cannot infer type of lambda[misc]",
+    "src/primebrick_sdk/http_server.py:\"AbstractServer\" has no attribute \"sockets\"[attr-defined]",
+    "src/primebrick_sdk/nats_events.py:Argument \"discard\" to \"StreamConfig\" has incompatible type \"str\"; expected \"DiscardPolicy | None\"[arg-type]",
+    "src/primebrick_sdk/nats_events.py:Item \"TextIO\" of \"TextIO | Any\" has no attribute \"reconfigure\"[union-attr]",
+    "src/primebrick_sdk/nats_events.py:Name \"MessageKeyProvider\" already defined (possibly by an import)[no-redef]",
+    "src/primebrick_sdk/openapi.py:Argument 1 to \"operation_id_for\" has incompatible type \"Any | None\"; expected \"str\"[arg-type]",
+    "src/primebrick_sdk/openapi.py:Argument 2 to \"operation_id_for\" has incompatible type \"Any | None\"; expected \"str\"[arg-type]",
+    "src/primebrick_sdk/openapi.py:Argument 3 to \"sub\" has incompatible type \"Any | None\"; expected \"str\"[arg-type]",
+    "src/primebrick_sdk/openapi.py:Incompatible types in assignment (expression has type \"dict[str, dict[str, dict[Any, Any]]]\", target has type \"str\")[assignment]",
+    "src/primebrick_sdk/openapi.py:Item \"None\" of \"Any | None\" has no attribute \"lower\"[union-attr]",
+    "src/primebrick_sdk/openapi.py:Need type annotation for \"AUTH_SECURITY\"[var-annotated]",
+    "src/primebrick_sdk/openapi.py:Need type annotation for \"content\"[var-annotated]",
+    "src/primebrick_sdk/openapi.py:Need type annotation for \"sec\"[var-annotated]",
+    "src/primebrick_sdk/rpc_router.py:Argument 1 to \"enforce_rbac\" has incompatible type \"dict[str, Any] | None\"; expected \"Mapping[str, Any]\"[arg-type]",
+    "src/primebrick_sdk/rpc_router.py:Generator has incompatible item type \"str | Any | None\"; expected \"str\"[misc]"
+  ]
+}

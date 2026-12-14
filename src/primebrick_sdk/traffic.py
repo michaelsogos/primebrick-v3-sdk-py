@@ -6,6 +6,7 @@ module ports faithfully: ip-key derivation (canonicalization, trusted-proxy
 CIDR matching, XFF rightmost composition) and the strict shared-config
 validation the chain depends on (a config error inside the chain means
 fail-open — validation strictness is therefore contractual)."""
+# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 

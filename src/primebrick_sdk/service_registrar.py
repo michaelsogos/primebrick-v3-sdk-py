@@ -6,6 +6,7 @@ heartbeat is immediate-first and fire-and-forget, unregister is fire-and-forget.
 The crypto/envelope primitives are reused from nats_events.py and core-py —
 never re-implemented here.
 """
+# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
@@ -95,7 +96,7 @@ async def call_nats(
     await nc.flush()
     try:
         outbound = encode_outbound_message(key_provider, payload, headers)
-        await nc.publish(subject, outbound, reply=inbox)
+        await nc.publish(subject, outbound, reply=inbox)  # standards-exempt: ephemeral-publish — request-reply correlation (reply=inbox), not fire-and-forget
         try:
             msg = await asyncio.wait_for(reply_future, timeout=timeout_ms / 1000)
         except asyncio.TimeoutError as exc:
@@ -124,7 +125,7 @@ async def publish_ephemeral_lossy(
 ) -> None:
     """Core-NATS fire-and-forget publish — the only legitimate primitive for
     lifecycle presence frames. No persistence, no redelivery, no ack."""
-    await nc.publish(subject, encode_outbound_message(key_provider, payload, headers))
+    await nc.publish(subject, encode_outbound_message(key_provider, payload, headers))  # standards-exempt: ephemeral-publish — lifecycle presence frames are ephemeral by contract: heartbeat TTL is the liveness truth (measured doctrine, mirrors the TS reference)
 
 
 async def _maybe_await(value: Awaitable[dict[str, Any]] | dict[str, Any]) -> dict[str, Any]:

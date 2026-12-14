@@ -17,6 +17,7 @@ enforce, MFA, SSE, traffic enforcement) are separate slices — this module
 implements the mechanical dispatch contract measured on auth:"public"
 routes plus the construction-time declaration validation.
 """
+# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
