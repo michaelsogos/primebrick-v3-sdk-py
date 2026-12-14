@@ -30,8 +30,10 @@ except ImportError:  # sibling-core resolution seam — same pattern as http_ser
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-core-py" / "src"))
     from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
 
-from .auth_verify import AuthError
+from .auth_config import get_auth_config
+from .auth_verify import AuthError, verify_auth_gateway_resolved
 from .http_server import HttpRequest, HttpResponse, send_rfc_error
+from .rbac import RbacDeniedError, enforce_rbac
 
 
 class Error(Exception):
@@ -50,15 +52,6 @@ class ValidationError(Exception):
         self.name = "ValidationError"
         self.internal_code = internal_code
         self.extra = extra
-
-
-class RbacDeniedError(Exception):
-    """Raised when the caller lacks the route's permissions."""
-
-    def __init__(self, missing: list[str]) -> None:
-        super().__init__(f"RBAC_PERMISSION_DENIED: missing {', '.join(missing)}")
-        self.name = "RbacDeniedError"
-        self.missing = missing
 
 
 class OAuthError(Exception):
@@ -237,6 +230,16 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
 
         route, regex, param_names = match
         try:
+            # ── Mandatory middleware chain: auth resolution THEN RBAC enforce,
+            # before the body parse — inseparable by construction on user routes.
+            user = None
+            if route.auth == "user":
+                user = await verify_auth_gateway_resolved(req.headers, get_auth_config())
+            # api_key auth kind: separate slice — never silently passes here.
+
+            if route.permissions:
+                enforce_rbac(user, list(route.permissions), route.rbac_mode)
+
             body: Any = None
             if route.body is not None or route.raw_body:
                 try:
@@ -257,7 +260,7 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
 
                 query = dict(parse_qsl(req.query, keep_blank_values=True))
 
-            ctx = {"user": None, "params": params, "query": query, "body": body, "req": req, "res": res}
+            ctx = {"user": user, "params": params, "query": query, "body": body, "req": req, "res": res}
             result = await route.handler(ctx)
 
             control = result if isinstance(result, dict) else None
