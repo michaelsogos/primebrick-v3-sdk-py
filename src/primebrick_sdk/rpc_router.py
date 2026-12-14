@@ -152,6 +152,8 @@ class RpcRoute:
         mfa: dict | None = None,
         streaming: str | None = None,
         body_format: str | None = None,
+        entity_op: dict | None = None,
+        openapi: dict | None = None,
     ) -> None:
         self.method = method
         self.path = path
@@ -165,6 +167,8 @@ class RpcRoute:
         self.mfa = mfa
         self.streaming = streaming
         self.body_format = body_format
+        self.entity_op = entity_op
+        self.openapi = openapi
 
 
 def _validate_traffic_declaration(route: RpcRoute) -> None:
@@ -500,3 +504,21 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
             return True
 
     return handler
+
+
+async def _false_handler(req, res):
+    return False
+
+
+def compose_route_handlers(*handlers):
+    """Ordered composition — each factory handler gets the request until one
+    answers True; composition itself is a route handler and preserves the
+    entity→rpc→openapi ordering of make_service_routes."""
+
+    async def composed(req, res):
+        for handler in handlers:
+            if await handler(req, res):
+                return True
+        return False
+
+    return composed
