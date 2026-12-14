@@ -75,7 +75,7 @@ async def create_microservice(
     shutdown = GracefulShutdown()
 
     # 2. DAL init — first boot side effect.
-    init_dal()
+    init_dal()  # standards-exempt: dal-gateway — boot orchestrator invokes the injected port; this IS the sanctioned seam
 
     # 3. migration step — before ANY config table read.
     engine = None
@@ -282,7 +282,7 @@ def _detect_version() -> str:
         pkg = current / "package.json"
         if pkg.exists():
             try:
-                return str(json.loads(pkg.read_text(encoding="utf-8")).get("version", "unknown"))
+                return str(json.loads(pkg.read_text(encoding="utf-8")).get("version", "unknown"))  # standards-exempt: ext-json — local package.json version read, never wire traffic; the codec dependency would be circular here
             except Exception:
                 return "unknown"
         if current.parent == current:
