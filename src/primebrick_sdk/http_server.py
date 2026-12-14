@@ -102,6 +102,14 @@ class HttpResponse:
         self.status: int | None = None
         self.headers: dict[str, str] = {}
         self.body: bytes = b""
+        self.ended: bool = False
+
+    def write(self, chunk: str | bytes) -> None:
+        """Append streaming bytes — the SSE writer port writes incrementally
+        here; the server flushes the buffered body as before."""
+        if self.ended:
+            return
+        self.body += chunk.encode("utf-8") if isinstance(chunk, str) else chunk
 
     def write_head(self, status: int, headers: Mapping[str, str] | None = None) -> None:
         self.status = status
@@ -109,7 +117,10 @@ class HttpResponse:
             self.headers.update(headers)
 
     def end(self, body: str | bytes) -> None:
-        self.body = body.encode("utf-8") if isinstance(body, str) else body
+        if self.ended:
+            return
+        self.body += body.encode("utf-8") if isinstance(body, str) else body
+        self.ended = True
 
 
 RouteHandler = Callable[[HttpRequest, HttpResponse], Awaitable[bool]]
@@ -302,10 +313,20 @@ async def create_http_server(
                 head_out = f"HTTP/1.1 {status} {reason}\r\n"
                 for key, value in res.headers.items():
                     head_out += f"{key}: {value}\r\n"
-                head_out += f"content-length: {len(payload)}\r\nconnection: close\r\n\r\n"
+                # The handler that declares its own Connection header owns the
+                # connection semantics — SSE streams are keep-alive BY CONTRACT;
+                # emitting a second close header would corrupt the wire contract.
+                handler_connection = next((v for k, v in res.headers.items() if k.lower() == "connection"), None)
+                if handler_connection is not None:
+                    head_out += f"content-length: {len(payload)}\r\n\r\n"
+                    keep_open = "close" not in handler_connection.lower()
+                else:
+                    head_out += f"content-length: {len(payload)}\r\nconnection: close\r\n\r\n"
+                    keep_open = False
                 writer.write(head_out.encode("latin-1") + payload)
                 await writer.drain()
-                break  # connection: close — one request per connection in v1
+                if not keep_open:
+                    break  # connection: close — one request per connection in v1
         except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.LimitOverrunError):
             pass
         except Exception as exc:  # malformed traffic — never crash the listener
