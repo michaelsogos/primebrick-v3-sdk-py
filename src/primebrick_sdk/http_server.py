@@ -17,7 +17,6 @@ until that seam lands.
 
 stdlib-first: asyncio streams, no framework, no dependencies.
 """
-# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
@@ -25,6 +24,7 @@ import asyncio
 import os
 import sys
 from typing import Any, Awaitable, Callable, Mapping
+from .logger import logger
 
 try:
     from primebrick_core.ext_json import dumps as ext_json_dumps
@@ -334,7 +334,7 @@ async def create_http_server(
         except (asyncio.IncompleteReadError, ConnectionResetError, asyncio.LimitOverrunError):
             pass
         except Exception as exc:  # malformed traffic — never crash the listener
-            print(f"http connection error: {exc}", file=sys.stderr)
+            logger.error(f"http connection error: {exc}")
         finally:
             try:
                 writer.close()

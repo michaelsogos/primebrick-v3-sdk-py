@@ -17,7 +17,6 @@ enforce, MFA, SSE, traffic enforcement) are separate slices — this module
 implements the mechanical dispatch contract measured on auth:"public"
 routes plus the construction-time declaration validation.
 """
-# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
@@ -32,6 +31,7 @@ except ImportError:  # sibling-core resolution seam — same pattern as http_ser
     from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
 
 from .api_key import verify_api_key
+from .logger import logger
 from .auth_config import get_auth_config
 from .auth_verify import AuthError, verify_auth_gateway_resolved
 from .http_server import HttpRequest, HttpResponse, send_rfc_error
@@ -326,10 +326,7 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                                 _extractor_errors_logged.add(extractor_key)
                                 import sys
 
-                                print(
-                                    "traffic user_key extractor failed; falling back to IP-only counting",
-                                    file=sys.stderr,
-                                )
+                                logger.warn("traffic user_key extractor failed; falling back to IP-only counting")
                             user_key = None
                     config = read_security_rate_limit_config(get_shared_config())
                     ip_key = derive_traffic_ip_key(req.remote_addr, req.headers.get("x-forwarded-for"), config)
@@ -361,7 +358,7 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                     # denies a request — the denial path above is the only one.
                     import sys
 
-                    print("traffic rate-limit check failed; request allowed fail-open", file=sys.stderr)
+                    logger.warn("traffic rate-limit check failed; request allowed fail-open")
 
             # ── Mandatory middleware chain: auth resolution THEN RBAC enforce,
             # before the body parse — inseparable by construction on user routes.
@@ -488,7 +485,7 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                     except Exception:
                         import sys
 
-                        print("traffic rate-limit reward failed; continuing fail-open", file=sys.stderr)
+                        logger.warn("traffic rate-limit reward failed; continuing fail-open")
             return True
         except Exception as err:
             if isinstance(err, OAuthError):

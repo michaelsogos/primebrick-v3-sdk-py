@@ -8,7 +8,6 @@ broadcast, exactly as the TS reference:
 - config.changed is an unqueued fire-and-forget broadcast: every service
   instance must receive it.
 """
-# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ import sys
 from typing import Any, Awaitable, Callable
 
 from .nats_events import MessageKeyProvider
+from .logger import logger
 from .service_registrar import call_nats, decode_inbound_message
 
 SHARED_CONFIG_SUBJECT = "config.get"
@@ -57,7 +57,7 @@ async def subscribe_config_changed(
         try:
             payload = decode_inbound_message(key_provider, msg.data)
         except Exception as exc:
-            print(f"config.changed frame rejected: {exc}", file=sys.stderr)
+            logger.error(f"config.changed frame rejected: {exc}")
             return
         await handler(payload if isinstance(payload, dict) else {})
 

@@ -6,12 +6,12 @@ module ports faithfully: ip-key derivation (canonicalization, trusted-proxy
 CIDR matching, XFF rightmost composition) and the strict shared-config
 validation the chain depends on (a config error inside the chain means
 fail-open — validation strictness is therefore contractual)."""
-# standards-exempt-file: no-print — logger port not yet implemented in sdk-py — defensive stderr diagnostics in exception handlers; tracked as conformance gap (logging surface unmeasured)
 
 from __future__ import annotations
 
 import ipaddress
 from typing import Any
+from .logger import logger
 
 USER_PREFIX = "primebrick:security_rate_limit:user"
 IP_PREFIX = "primebrick:security_rate_limit:ip"
@@ -186,7 +186,7 @@ def derive_traffic_ip_key(remote_address: str | None, x_forwarded_for: str | Non
             _warned_proxy_fingerprints.add(fingerprint)
             import sys
 
-            print("rate-limit trusted proxy configuration is invalid; XFF ignored", file=sys.stderr)
+            logger.warn("rate-limit trusted proxy configuration is invalid; XFF ignored")
         return {"ip_key": socket_ip, "proxy_config_invalid": True}
 
     socket_bytes = _parse_ip_bytes(socket_ip)
