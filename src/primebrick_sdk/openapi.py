@@ -190,4 +190,7 @@ def make_openapi_handler(spec: dict[str, Any]):
             return True
         return False
 
+    from .rpc_router import ROUTE_FACTORY_BRAND
+
+    setattr(handler, ROUTE_FACTORY_BRAND, True)
     return handler
