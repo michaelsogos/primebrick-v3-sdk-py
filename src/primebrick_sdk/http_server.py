@@ -117,7 +117,7 @@ class HttpResponse:
         if headers:
             self.headers.update(headers)
 
-    def end(self, body: str | bytes) -> None:
+    def end(self, body: str | bytes = b"") -> None:
         if self.ended:
             return
         self.body += body.encode("utf-8") if isinstance(body, str) else body

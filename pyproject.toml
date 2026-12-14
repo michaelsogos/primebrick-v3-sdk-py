@@ -22,6 +22,11 @@ dependencies = [
     # service_registrar/shared_config import primebrick_core.fabric_crypto at
     # module level, so the sdk test/runtime interpreter must carry it.
     "cryptography==51.0.1",
+    # openpyxl==3.1.5 + et-xmlfile==2.0.0: ratified W16c export-engine
+    # dependency — xlsx template read/write conformance adapter, exact-pinned
+    # including its sole runtime transitive dependency.
+    "openpyxl==3.1.5",
+    "et-xmlfile==2.0.0",
 ]
 
 [project.urls]
