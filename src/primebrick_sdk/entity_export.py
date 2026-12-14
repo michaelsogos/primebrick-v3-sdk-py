@@ -1,0 +1,135 @@
+"""entity_export — ONE entity-wide export pipeline, python port.
+
+The route-level contract mirrors streamEntityExport: response headers, file
+naming, template selection and meta-derived ExportConfig. Export rows come
+from service.stream(query), the same filter surface as list.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from .export_engine import export_data_with_template_to_stream
+
+NEVER_EXPORTED = {"version", "deleted_at", "created_by", "updated_by", "deleted_by"}
+
+
+def iana_helper_fields(meta: dict[str, Any]) -> set[str]:
+    out = set()
+    for col in meta.get("columns") or []:
+        toggle = col.get("datetime_iana_toggle") or {}
+        field = toggle.get("record_iana_field")
+        if field:
+            out.add(field)
+    return out
+
+
+def default_export_columns(meta: dict[str, Any]) -> list[dict[str, Any]]:
+    helpers = iana_helper_fields(meta)
+    return sorted(
+        [c for c in (meta.get("columns") or []) if c.get("key") not in NEVER_EXPORTED and c.get("key") not in helpers],
+        key=lambda c: c.get("order", 0),
+    )
+
+
+def export_field_metadata(col: dict[str, Any]) -> dict[str, Any]:
+    toggle = col.get("datetime_iana_toggle") or {}
+    tz_field = toggle.get("record_iana_field")
+    typ = col.get("type")
+    if typ == "datetime":
+        return {"type": "date", "timezoneField": tz_field} if tz_field else {"type": "datetime", "precision": "seconds"}
+    if typ == "number":
+        return {"type": "number"}
+    return {"type": "string"}
+
+
+def humanize(key: str) -> str:
+    return re.sub(r"\b\w", lambda m: m.group(0).upper(), key.replace("_", " "))
+
+
+def _export_timestamp() -> str:
+    iso = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return iso.replace(":", "-").replace(".", "-")
+
+
+def _content_type(file_type: str) -> str:
+    if file_type == "xlsx":
+        return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if file_type == "html":
+        return "text/html"
+    return "text/csv"
+
+
+async def stream_entity_export(opts: dict[str, Any], query: dict[str, Any], res: Any) -> None:
+    entity_name = opts["entity_name"]
+    meta = opts["meta"]
+    stream = opts["stream"]
+    cfg = opts.get("export") or {}
+    file_type = query.get("file_type")
+    locale = query.get("locale") or "en-GB"
+
+    filename = f"{entity_name}-export-{_export_timestamp()}.{file_type}"
+    # Python HttpResponse is buffered and explicit-status; write_head(200)
+    # is the exact equivalent of the TS ServerResponse default 200 status.
+    res.write_head(
+        200,
+        {
+            "Content-Type": _content_type(str(file_type)),
+            "Content-Disposition": f'attachment; filename="{filename}"',
+        },
+    )
+
+    if cfg.get("columns"):
+        wanted = list(cfg["columns"])
+        cols = sorted(
+            [c for c in (meta.get("columns") or []) if c.get("key") in wanted],
+            key=lambda c: wanted.index(c["key"]),
+        )
+    else:
+        cols = default_export_columns(meta)
+
+    resolver = cfg.get("dict_resolver") or cfg.get("dictResolver")
+    try:
+        resolved = await resolver(locale) if resolver else None
+    except Exception:
+        resolved = None
+    dictionary = resolved or {}
+
+    translations: dict[str, str] = {}
+    field_mapping: dict[str, str] = {}
+    fields: dict[str, dict[str, Any]] = {}
+    for col in cols:
+        key = col["key"]
+        field_mapping[key] = key
+        fields[key] = export_field_metadata(col)
+        translations[f"col_{key}"] = dictionary.get(col.get("label_key")) or humanize(key)
+
+    def cap(value: str) -> str:
+        return value[:1].upper() + value[1:]
+
+    ens = meta.get("entities_ns") or "system"
+    entity_labels = cfg.get("entity_labels") or cfg.get("entityLabels") or {
+        "singular": cap(dictionary.get(f"{ens}.entities.{entity_name}.singular") or humanize(entity_name)),
+        "plural": cap(dictionary.get(f"{ens}.entities.{entity_name}.plural") or f"{humanize(entity_name)}s"),
+    }
+
+    config = {
+        "locale": locale,
+        "default_timezone": query.get("timezone") or "Europe/Rome",
+        "entity": entity_labels,
+        "translations": translations,
+        "field_mapping": field_mapping,
+        "metadata": {"fields": fields},
+        "data": stream(query),
+    }
+
+    templates = cfg.get("templates") or {}
+    if file_type == "html":
+        template_path = templates.get("html") or os.path.join(os.getcwd(), "templates", f"{entity_name}_export_template.html")
+    else:
+        template_path = templates.get("xlsx") or os.path.join(os.getcwd(), "templates", f"{entity_name}_export_template.xlsx")
+
+    await export_data_with_template_to_stream(str(template_path), res, str(file_type), config)

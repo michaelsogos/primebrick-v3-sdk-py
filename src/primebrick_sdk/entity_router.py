@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Awaitable, Callable
 
+from .entity_export import stream_entity_export
 from .rpc_router import Error, RpcRoute, ValidationError, make_rpc_router
 
 ENTITY_ACTIONS = (
@@ -468,6 +469,25 @@ def make_entity_router(config: dict) -> Callable:
         return await service["list"](q)
 
     push("list", "GET", f"{base}/list", list_handler)
+
+    async def export_handler(ctx):
+        parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
+        validator = (config.get("schemas") or {}).get("export_query")
+        q = validator(parsed) if validator else parsed
+        if q.get("file_type") not in ("csv", "xlsx", "html"):
+            raise ValidationError("Query param 'file_type' must be csv|xlsx|html")
+        await stream_entity_export(
+            {
+                "entity_name": entity_name,
+                "meta": config["meta"],
+                "stream": lambda qq: service["stream"](qq),
+                "export": config.get("export"),
+            },
+            q,
+            ctx["res"],
+        )
+
+    push("export", "GET", f"{base}/export", export_handler)
 
     async def audit_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
