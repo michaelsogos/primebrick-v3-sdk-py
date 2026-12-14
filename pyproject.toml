@@ -29,6 +29,14 @@ dependencies = [
     "et-xmlfile==2.0.0",
 ]
 
+[project.optional-dependencies]
+# mypy==1.18.1: the type gate of the enforcement chain (W19) — mature 1.x
+# line pinned exact; the gate runs through tools/check_types.py with a
+# shrinking-only baseline ledger, never bare mypy.
+dev = [
+    "mypy==1.18.1",
+]
+
 [project.urls]
 Homepage = "https://github.com/michaelsogos/primebrick-v3-sdk-py"
 Conformance = "https://github.com/michaelsogos/primebrick-v3-fabric-spec"
