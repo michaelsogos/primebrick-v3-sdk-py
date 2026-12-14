@@ -33,6 +33,8 @@ from primebrick_core.fabric_crypto import (  # noqa: E402
     seal_envelope,
 )
 
+from .message_key_provider import MessageKeyProvider  # noqa: E402
+
 # ─── constants — contract-verbatim ───────────────────────────────────────────
 
 ENTITY_EVENTS_STREAM = "ENTITY_EVENTS"
