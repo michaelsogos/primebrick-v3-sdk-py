@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 from pathlib import Path
 from typing import Any
 
@@ -323,7 +324,23 @@ async def export_xlsx(template_path: str, output_stream: Any, config: dict[str, 
 
     buf = BytesIO()
     workbook.save(buf)
-    output_stream.write(buf.getvalue())
+    payload = buf.getvalue()
+    # openpyxl writes table relationship targets in the legal absolute form
+    # (/xl/tables/tableN.xml). ExcelJS — the reference ecosystem reader —
+    # resolves only the relative ../tables/tableN.xml form when rehydrating
+    # worksheet table parts. Normalize that single relationship representation;
+    # the OOXML part content and user-visible workbook semantics are unchanged.
+    if table_config:
+        source = BytesIO(payload)
+        rewritten = BytesIO()
+        with ZipFile(source, "r") as zin, ZipFile(rewritten, "w", ZIP_DEFLATED) as zout:
+            for info in zin.infolist():
+                data = zin.read(info.filename)
+                if info.filename == "xl/worksheets/_rels/sheet1.xml.rels":
+                    data = data.replace(b'Target="/xl/tables/', b'Target="../tables/')
+                zout.writestr(info, data)
+        payload = rewritten.getvalue()
+    output_stream.write(payload)
     output_stream.end()
 
 
