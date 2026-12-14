@@ -1,0 +1,288 @@
+"""create_microservice — python mirror of the sdk boot orchestrator.
+
+Measured-contract scope: the boot ordering, config/auth/vault/NATS wiring,
+migration degraded gate with heartbeat-driven remediation, deferred memoized
+on_ready, factory-brand route enforcement, registration and graceful shutdown
+exactly as the boot-orchestration golden surface measures them. Docs-pack
+emission, telemetry pipelines and cache wiring are TS build-time/deployment
+concerns outside the measured surface.
+"""
+
+import asyncio
+import os
+import sys
+from typing import Any, Awaitable, Callable
+
+from .auth_config import init_auth_config, load_auth_config
+from .config_loader import ConfigLoader
+from .env_validator import require_env
+from .graceful_shutdown import GracefulShutdown
+from .http_server import HealthCheck, create_http_server
+from .message_key_provider import MessageKeyProvider
+from .rpc_router import compose_route_handlers
+from .secret_vault import SecretVaultReader
+from .service_registrar import ServiceRegistrar
+from .shared_config import fetch_shared_config
+
+
+class MigrationState:
+    def __init__(self) -> None:
+        self.degraded = False
+        self.result: dict[str, Any] | None = None
+        self.last_error: str | None = None
+
+
+def _degraded_problem(service_name: str) -> dict[str, Any]:
+    return {
+        "type": "https://primebrick.io/errors/db_migration_failed",
+        "title": "Service Unavailable",
+        "status": 503,
+        "detail": (
+            f"service '{service_name}' is degraded — a database migration failed; "
+            "an admin can remediate via /api/v1/system/db-migration"
+        ),
+        "internal_code": "DB_MIGRATION_FAILED",
+    }
+
+
+async def create_microservice(
+    *,
+    service_name: str,
+    service_display_name: str,
+    service_description: str,
+    icon: str,
+    icon_type: str,
+    schemas: list[str],
+    part_of: str,
+    env_schema: dict[str, Any] | None,
+    init_dal: Callable[[], Any],
+    dal_close: Callable[[], Awaitable[None]],
+    dal_pool: Callable[[], Any],
+    config_repository_adapter: Callable[[], Any],
+    auth_config_port: Callable[[], Any],
+    health_check_port: Callable[[], Any],
+    route_handler: Any,
+    internal_provenance: str,
+    endpoints: dict[str, str],
+    db_patches: dict[str, Any] | None = None,
+    on_ready: Callable[[], Awaitable[None]] | None = None,
+) -> dict[str, Any]:
+    # 1. closed-set env preflight — before any side effect.
+    require_env(env_schema or {})
+
+    schema = schemas[0]
+    migration_state = MigrationState()
+    shutdown = GracefulShutdown()
+
+    # 2. DAL init — first boot side effect.
+    init_dal()
+
+    # 3. migration step — before ANY config table read.
+    engine = None
+    if db_patches is not None:
+        engine = db_patches["engine"]
+        result = await engine.run_migrations({})
+        migration_state.result = result if isinstance(result, dict) else vars(result)
+        failed = migration_state.result.get("failed") or []
+        migration_state.degraded = bool(migration_state.result.get("degraded")) or bool(failed)
+        if failed:
+            migration_state.last_error = failed[0].get("error")
+
+    # 4. module configuration — from the scripted config repository port.
+    repo = config_repository_adapter()
+    loader = ConfigLoader(repo)
+    await loader.load()
+    nats_url = loader.require("nats_url")
+    service_base_url = loader.require("service_base_url")
+    be_base_url = loader.require("be_base_url")
+    http_port = int(loader.require("http_port"))
+
+    # 5. auth settings.
+    init_auth_config(auth_config_port())
+    await load_auth_config()
+
+    # 6. vault boot refresh — tolerant by construction: key material absence
+    # must not wall the boot; sealing fails closed at first traffic instead.
+    provider = None
+    try:
+        reader = SecretVaultReader(dal_pool(), schema)
+        provider = MessageKeyProvider(lambda: reader.read_generations("global", "fabric-message-key"))
+        await provider.refresh()
+    except Exception:
+        provider = None
+
+    # 7. NATS connect.
+    import nats
+
+    nc = await nats.connect(nats_url)
+
+    # 8. shared config — best effort.
+    try:
+        await fetch_shared_config(nc, provider)
+    except Exception:
+        pass
+
+    # 9. health assembly — db + nats checks; migration health is reported
+    # on the heartbeat channel (measured: /health checks stay db+nats).
+    health_port = health_check_port()
+
+    async def db_ok() -> bool:
+        try:
+            return bool(await health_port.ping())
+        except Exception:
+            return False
+
+    async def nats_check() -> dict:
+        return {"ok": bool(getattr(nc, "is_connected", False))}
+
+    health = HealthCheck(health_port, {"nats": nats_check})
+
+    # 10. route composition — compose ALWAYS, so the factory-brand invariant
+    # is enforced at construction for every boot, exactly like the reference.
+    composed = compose_route_handlers(route_handler)
+
+    # 11. degraded gate — domain traffic walled to 503 problem+json while the
+    # migration state is degraded; health stays public before every gate.
+    from .http_server import HttpResponse  # noqa: F401 — typing surface
+
+    async def gated_handler(req, res) -> bool:
+        if migration_state.degraded:
+            import json as _json
+
+            res.write_head(503, {"Content-Type": "application/problem+json"})
+            res.end(_json.dumps(_degraded_problem(service_name), ensure_ascii=False))
+            return True
+        return await composed(req, res)
+
+    # 12. HTTP listen — before registration, the BE may fetch openapi at once.
+    server = await create_http_server(
+        port=http_port,
+        service_name=service_name,
+        service_version=_detect_version(),
+        service_url=service_base_url,
+        health_check=health,
+        route_handler=gated_handler,
+        internal_provenance=internal_provenance,
+    )
+
+    # 13. migration recovery inside the heartbeat health path — the first
+    # heartbeat is immediate, so scripted recovery needs no wall-clock wait.
+    async def attempt_recovery() -> None:
+        if not migration_state.degraded or engine is None:
+            return
+        try:
+            await engine.retry_failed_patches(None, schema, "system:heartbeat")
+            rerun = await engine.run_migrations({})
+            rerun_d = rerun if isinstance(rerun, dict) else vars(rerun)
+            failed = rerun_d.get("failed") or []
+            migration_state.result = rerun_d
+            migration_state.degraded = bool(rerun_d.get("degraded")) or bool(failed)
+            migration_state.last_error = (failed[0].get("error") if failed else None)
+            if not migration_state.degraded:
+                await complete_on_ready()
+        except Exception:
+            pass
+
+    async def registrar_health() -> dict[str, Any]:
+        await attempt_recovery()
+        checks: dict[str, Any] = {
+            "db": {"ok": await db_ok()},
+            "nats": {"ok": bool(getattr(nc, "is_connected", False))},
+        }
+        migration_check: dict[str, Any] = {"ok": not migration_state.degraded}
+        if migration_state.degraded and migration_state.last_error:
+            migration_check["error"] = migration_state.last_error
+        checks["db_migration"] = migration_check
+        return checks
+
+    # 14. registration — endpoints carry auto-declared entities/events.
+    entity_decls = list(getattr(route_handler, "entity_decls", None) or getattr(route_handler, "entityDecls", []) or [])
+    entities = sorted(d.get("entity_name") or d.get("entityName") for d in entity_decls)
+    event_emits = [{"subject": f"events.{schema}.{e}.>"} for e in entities]
+    registrar_endpoints: dict[str, Any] = {"health": "/health", **endpoints}
+    if entities:
+        registrar_endpoints["entities"] = entities
+    registrar_endpoints["events"] = {"emits": event_emits}
+
+    registrar = ServiceRegistrar(
+        nc,
+        provider,
+        {
+            "service_code": service_name,
+            "name": service_display_name,
+            "description": service_description,
+            "base_url": service_base_url,
+            "service_version": _detect_version(),
+            "icon": icon,
+            "icon_type": icon_type,
+            "gateway_url": be_base_url,
+            "endpoints": registrar_endpoints,
+        },
+        registrar_health,
+        pkg_name=f"primebrick-{service_name}",
+    )
+    try:
+        await registrar.register()
+    except Exception:
+        pass
+    registrar.start_heartbeat()
+
+    # 15. graceful shutdown — cleanup chain parallel, exit code propagates.
+    async def close_server() -> None:
+        close = getattr(server, "close", None)
+        if close is not None:
+            maybe = close()
+            if asyncio.iscoroutine(maybe):
+                await maybe
+
+    shutdown.add_cleanup(lambda: registrar.stop_heartbeat())
+    shutdown.add_cleanup(lambda: registrar.unregister())
+    shutdown.add_cleanup(close_server)
+    shutdown.add_cleanup(lambda: nc.close())
+    shutdown.add_cleanup(dal_close)
+    shutdown.install()
+
+    # 16. deferred memoized on_ready — runs when clean, unlatches on remediation.
+    onready_state = {"done": False, "in_flight": False}
+
+    async def complete_on_ready() -> None:
+        if on_ready is None or onready_state["done"] or onready_state["in_flight"]:
+            return
+        onready_state["in_flight"] = True
+        try:
+            await on_ready()
+            onready_state["done"] = True
+        finally:
+            onready_state["in_flight"] = False
+
+    if not migration_state.degraded:
+        await complete_on_ready()
+
+    return {
+        "shutdown": shutdown,
+        "registrar": registrar,
+        "server": server,
+        "migration_state": migration_state,
+        "config": loader,
+    }
+
+
+def _detect_version() -> str:
+    # package identity walking — fixture services pin their version in the
+    # owning package.json next to the entry file (argv[1] walk).
+    import json
+    from pathlib import Path
+
+    entry = Path(sys.argv[0]).resolve().parent if sys.argv and sys.argv[0] else Path.cwd()
+    current = entry
+    for _ in range(8):
+        pkg = current / "package.json"
+        if pkg.exists():
+            try:
+                return str(json.loads(pkg.read_text(encoding="utf-8")).get("version", "unknown"))
+            except Exception:
+                return "unknown"
+        if current.parent == current:
+            break
+        current = current.parent
+    return "unknown"

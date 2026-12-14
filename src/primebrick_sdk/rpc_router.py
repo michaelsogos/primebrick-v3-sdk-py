@@ -503,6 +503,7 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                 raise
             return True
 
+    setattr(handler, ROUTE_FACTORY_BRAND, True)
     return handler
 
 
@@ -510,10 +511,29 @@ async def _false_handler(req, res):
     return False
 
 
+ROUTE_FACTORY_BRAND = "_primebrick_route_factory"
+
+UNBRANDED_ROUTE_ERROR = (
+    "composeRouteHandlers: every handler must be produced by an approved factory "
+    "(makeRpcRouter / makeOpenApiHandler / composeRouteHandlers). "
+    "Arbitrary route functions are rejected — migrate the route to an RpcRoute declaration."
+)
+
+
+def is_factory_route_handler(handler) -> bool:
+    return bool(getattr(handler, ROUTE_FACTORY_BRAND, False))
+
+
 def compose_route_handlers(*handlers):
     """Ordered composition — each factory handler gets the request until one
     answers True; composition itself is a route handler and preserves the
-    entity→rpc→openapi ordering of make_service_routes."""
+    entity→rpc→openapi ordering of make_service_routes. Every member MUST
+    carry the factory brand: arbitrary route functions are rejected at
+    construction time, never discovered on first traffic."""
+
+    for handler in handlers:
+        if not is_factory_route_handler(handler):
+            raise Error(UNBRANDED_ROUTE_ERROR)
 
     async def composed(req, res):
         for handler in handlers:
@@ -521,4 +541,5 @@ def compose_route_handlers(*handlers):
                 return True
         return False
 
+    setattr(composed, ROUTE_FACTORY_BRAND, True)
     return composed
