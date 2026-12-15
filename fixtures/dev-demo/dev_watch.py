@@ -10,6 +10,7 @@ Usage: python dev_watch.py <entry> [--watch src] [-- <child args>...]
 The child env inherits everything; PYTHONPATH is the caller's concern.
 """
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -65,8 +66,24 @@ def main() -> int:
     proc = subprocess.Popen(child_cmd)
     fingerprint = scan_mtimes(watch_roots)
     dirty_at: float | None = None
+    stop_requested = False
+
+    def _on_sigterm(signum, frame):  # noqa: ARG001 — signature fixed by signal
+        nonlocal stop_requested
+        stop_requested = True
+
+    # posix containers deliver SIGTERM on stop; on Windows the watcher never
+    # receives it (taskkill is the kill path there) — the registration is a
+    # no-op-safe best effort.
+    try:
+        signal.signal(signal.SIGTERM, _on_sigterm)
+    except (OSError, ValueError):
+        pass
     try:
         while True:
+            if stop_requested:
+                print("dev-watch: SIGTERM — forwarding to child for graceful shutdown", file=sys.stderr, flush=True)
+                break
             time.sleep(POLL_INTERVAL_S)
             if proc.poll() is not None:
                 print(f"dev-watch: child exited ({proc.returncode}) — waiting for changes to restart", file=sys.stderr, flush=True)
