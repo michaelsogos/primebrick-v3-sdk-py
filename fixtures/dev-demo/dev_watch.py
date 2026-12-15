@@ -20,7 +20,13 @@ QUIET_PERIOD_S = 0.3
 
 
 def scan_mtimes(roots: list[str]) -> dict[str, float]:
-    """Newest mtime per .py file under the roots — the change fingerprint."""
+    """Newest mtime per file under the roots — the change fingerprint.
+
+    Every file type counts, not just .py: `bun --hot` (the TS reference
+    watcher) reloads on any project-file change, and the brick contract
+    mirrors it — a .sql patch or the db-meta manifest are boot-relevant
+    exactly like sources. Noise dirs are excluded below.
+    """
     out: dict[str, float] = {}
     for root in roots:
         if not os.path.isdir(root):
@@ -28,7 +34,7 @@ def scan_mtimes(roots: list[str]) -> dict[str, float]:
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d not in ("__pycache__", ".venv", "node_modules", ".git")]
             for fn in filenames:
-                if fn.endswith(".py"):
+                if not fn.startswith("."):
                     p = os.path.join(dirpath, fn)
                     try:
                         out[p] = os.path.getmtime(p)
