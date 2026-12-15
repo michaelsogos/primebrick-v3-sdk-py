@@ -244,6 +244,7 @@ async def create_microservice(
             "name": service_display_name,
             "description": service_description,
             "base_url": service_base_url,
+            "part_of": part_of,
             "service_version": _detect_version(),
             "icon": icon,
             "icon_type": icon_type,
