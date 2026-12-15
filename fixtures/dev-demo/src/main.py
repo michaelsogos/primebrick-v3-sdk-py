@@ -2,6 +2,7 @@
 python lifecycle: watch-and-restart, colored boot logs, canonical log file.
 NOT a microservice boot (no PG/NATS) — the watcher lifecycle is the surface
 under test; boot orchestration conformance lives in fabric-spec."""
+import os
 import sys
 from pathlib import Path
 
@@ -32,9 +33,14 @@ def main() -> None:
         def log_message(self, *args) -> None:
             pass
 
+    # BIND_HOST is docker-level configuration (dev-container doctrine): the
+    # host default stays loopback-only; inside a container publishing can
+    # never reach a loopback-bound server, so the container sets 0.0.0.0 —
+    # env at runtime, never a project-file fork.
+    bind = os.environ.get("BIND_HOST", "127.0.0.1")
     logger.info("Starting py-dev-demo microservice...", {"tags": ["core"]})
-    server = ThreadingHTTPServer(("127.0.0.1", 3019), Handler)
-    logger.done("Listening on http://127.0.0.1:3019", {"tags": ["core"]})
+    server = ThreadingHTTPServer((bind, 3019), Handler)
+    logger.done(f"Listening on http://{bind}:3019", {"tags": ["core"]})
     server.serve_forever()
 
 
