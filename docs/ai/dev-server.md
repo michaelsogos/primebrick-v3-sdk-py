@@ -1,76 +1,70 @@
-# Process lifecycle (agent-owned)
+# Process lifecycle — python services (agent-owned)
 
-> Audience: AI agents and developers working in this repo.
-> `.devin/rules/dev-server.md` is a pointer to this page — this is the
-> canonical text.
+> Audience: AI agents and developers working in this repo and in python
+> brick repos. This is the python variant of the dev-server contract —
+> the doctrine is identical to the TS fleet, the mechanism is python.
 
-This repo is a library — it has no dev server of its own. The rule below
-applies to ANY long-lived process you spawn or find here (watch builds,
-test runners, vitest, docs servers) and to shared dev ports owned by other
-repos (FE 5173, BE 3001, US services 3003–3007).
+## What a python brick dev process is
 
-## Golden rules
+A python microservice in development runs through **`dev_watch.py`** — the
+stdlib-only watch-and-restart runner (reference copy in
+`primebrick-v3-sdk-py/tools/dev_watch.py`, clone-owned copy at the brick
+root). It is the python mirror of what `bun --hot` is for the TS fleet:
+
+- polls the watched source trees every 500ms, batches changes over a 300ms
+  quiet period, then tree-kills and respawns the child — edit a file, the
+  service restarts within ~1s with the full boot sequence visible;
+- zero dependencies (stdlib-first doctrine) — never replace it with
+  watchdog or any third-party watcher;
+- the child is the service entry (`python -u src/main.py` or the brick
+  equivalent) — `-u` unbuffered so boot logs stream live to the canonical
+  log.
+
+## dev-stack integration
+
+Python bricks are managed by `primebrick-workspace/scripts/dev-stack.mjs`
+like every other service, with two python-specific contract points:
+
+- the SERVICES entry carries an explicit `cmd` (default `pnpm run dev`
+  applies to the TS fleet only) — for a brick it is
+  `python dev_watch.py src/main.py` (or the venv-interpreter absolute
+  variant when the brick pins deps);
+- bricks are `optional: true` entries — bare `start` skips them, they run
+  when named explicitly (`node dev-stack.mjs start <brick>`). Promoting a
+  brick to the always-on set is a user decision, never an agent one.
+
+Everything else is invariant: state file in `temp/dev/<name>.json`,
+canonical log in `temp/logs/<name>.log`, idempotent start, tree-kill stop,
+never duplicate, never kill user-started processes.
+
+## Golden rules (unchanged doctrine)
 
 1. **The agent owns the process lifecycle** — start, stop, restart are
    autonomous operations, no ask-first.
 2. **A process that is provably user-started is NEVER killed** without
-   explicit user permission — and "not user-started" must be PROVEN
-   empirically (see below), never assumed from "the port is busy" or
-   "I didn't start it".
+   explicit user permission — proven empirically, never assumed.
 3. **Never duplicate, never migrate**: no second process on the same port.
 
 ## Startup output observability (MANDATORY)
 
-Never diagnose a service or watcher startup from the process/port alone. The
-console output is primary evidence; the port is only the final consequence.
+Same contract as the TS fleet: the canonical log is primary evidence.
+The boot of a healthy python brick shows the colored sequence —
+`Starting <service> microservice...` info, `done` banners for config /
+auth / shared-config, `Listening on <url>` — byte-comparable to a TS
+service boot. A boot log that is bare tracebacks, or missing the done
+sequence while the port claims to be up, is an anomaly to triage, never
+"booting".
 
-- For dev-stack-managed services, use the canonical log path printed in the
-  dev-stack output or stored in `temp/dev/<service>.json` — never reconstruct
-  or guess the path by hand.
-- Immediately after every start/restart, inspect the canonical log with
-  `node primebrick-workspace/scripts/dev-stack.mjs logs <service>`; use
-  `--follow` in a background shell when boot output is still streaming.
-  Read output in bounded ≤30s windows.
-- Any fatal output — nonzero exit, `ELIFECYCLE`, failed type/lint/check gate,
-  `Error:`, unhandled rejection — is a STOP anomaly. Never describe it as
-  "booting", "slow", or "maybe not ready".
-- Warnings are not automatically fatal, but they must be surfaced and triaged
-  before proceeding; never silently ignore them.
-- A missing/empty log, or no log growth for >30s while startup should be
-  active, is itself an anomaly.
-- `dev-stack` scans bytes appended after each start for fatal signatures and
-  prints the excerpt inline. That mechanism is a floor, not permission to skip
-  the manual log inspection above.
+- inspect with `node primebrick-workspace/scripts/dev-stack.mjs logs <name>`;
+- fatal output (nonzero exit, traceback at import, missing config keys) is
+  a STOP anomaly — never describe it as "slow" or "maybe not ready";
+- python tracebacks in the boot log are the python equivalent of
+  `ELIFECYCLE` — hard failures, full stop.
 
-## Procedure — before starting or touching a long-lived process
+## Verification fixture
 
-1. Check the port if one is involved (Windows):
-   `netstat -ano | findstr "LISTENING" | findstr ":<port>"`
-2. Port free / no conflict → act autonomously (background shell, keep the
-   `shell_id`; stop verification-only processes when done).
-3. Port busy or a process already running → identify the owner empirically:
-   ```powershell
-   Get-CimInstance Win32_Process -Filter 'ProcessId=<pid>' |
-     Select-Object ProcessId, ParentProcessId, CommandLine | Format-List
-   ```
-   Walk the **parent chain** (repeat on `ParentProcessId` until root):
-   - **User-started** — chain reaches an IDE terminal or user shell
-     (`Code.exe`/`Windsurf.exe`/`Devin.exe` → `conhost.exe` →
-     `powershell`/`cmd`): reuse, never kill, never duplicate. Need its
-     output? Ask for access to the running terminal — do not restart.
-   - **Orphan** — broken chain or no live terminal ancestor (leftover
-     agent shell, dead IDE session): agent-owned, may kill and restart
-     on the SAME port.
-4. Wrong-app conflict: same owner test — user-started → ask which project
-   owns the port; orphan → kill or escalate. Never steal a port silently.
-
-## Watch build (consumer feedback loop)
-
-`pnpm run watch` runs `tsc --watch --preserveWatchOutput` — incremental
-type compilation into `dist/` for consumer dev feedback. Consumers:
-`primebrick-fe-v3`'s `primebrick-lib-watch` vite plugin spawns this
-watcher automatically when the fe dev server starts, observes `dist/`
-and re-optimizes prebundled deps when output changes — never run a
-second copy by hand (dev-server doctrine: no duplicates). Since core is
-pure types+functions compiled by tsc, no postbuild supervision wrapper
-is needed (contrast with `@primebrick/ui`'s `watch.mjs`).
+`fixtures/dev-demo/` in this repo is the living proof: a minimal stdlib
+service wired into dev-stack as `py-dev-demo` (port 3019, optional). The
+end-user lifecycle — start, edit, auto-restart, changed HTTP response,
+clean stop — was measured green on it (W20c). Use it to verify tooling
+changes before touching a real brick.

@@ -1,0 +1,5 @@
+[project]
+name = "py-dev-demo"
+version = "0.1.0"
+description = "dev-watch fixture — minimal python service proving the dev-stack lifecycle"
+requires-python = ">=3.11"
