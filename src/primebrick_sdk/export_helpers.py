@@ -32,20 +32,17 @@ def parse_date_value(value: datetime | str) -> datetime:
 
 
 def apply_timezone(date_value: datetime | str, timezone_name: str | None, default_timezone: str) -> datetime:
-    """Port the reference's lossy applyTimezone chain.
+    """Port the reference's applyTimezone — wall-clock anchoring, process-tz independent.
 
-    The reference formats the instant in the target IANA timezone and then
-    re-parses that wall-clock text as host-local time. The result here is a
-    NAIVE datetime carrying the UTC components of that final JS Date — exactly
-    the components spreadsheet serials preserve.
+    The reference extracts the wall-clock components in the target IANA zone
+    and re-anchors them as UTC components (xlsx-tz lane 2026-12-16 — the older
+    lossy locale-string reparse chain was fixed upstream). Spreadsheet serials
+    preserve exactly those components, so the NAIVE datetime returned here is
+    the target-zone wall clock itself.
     """
     tz = ZoneInfo(timezone_name or default_timezone)
     instant = parse_date_value(date_value)
-    wall = instant.astimezone(tz).replace(tzinfo=None, microsecond=0)
-    # Re-interpret the target-zone wall clock in the host-local zone, exactly
-    # like new Date(Intl-en-US-text) in the reference. Then retain UTC parts.
-    final_utc = datetime.fromtimestamp(wall.timestamp(), timezone.utc)
-    return final_utc.replace(tzinfo=None)
+    return instant.astimezone(tz).replace(tzinfo=None, microsecond=0)
 
 
 def _pad2(n: int) -> str:
