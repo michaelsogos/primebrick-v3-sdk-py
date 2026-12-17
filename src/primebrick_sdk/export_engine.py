@@ -20,7 +20,16 @@ from openpyxl import load_workbook
 from openpyxl.worksheet.filters import AutoFilter
 from openpyxl.worksheet.table import Table, TableColumn, TableStyleInfo
 
-from .export_helpers import apply_timezone, convert_to_csv_row, format_html_date, format_html_number
+import csv as _csv_module
+
+from .export_helpers import (
+    apply_timezone,
+    canonical_js_number,
+    convert_to_csv_row,
+    format_html_date,
+    format_html_number,
+    serialize_csv_value,
+)
 
 BUNDLED_I18N: dict[str, dict[str, str]] = {
     "en-GB": {
@@ -118,20 +127,42 @@ def _prepare_typed_value(record: dict[str, Any], mapped: str, metadata: dict[str
 
 
 async def export_csv(template_path: str, output_stream: Any, config: dict[str, Any]) -> None:
+    """csv export — byte-mirror of the reference canonical contract
+    (user-ratified design 2026-12-17): csv is a DATA surface. The dialect is
+    owned by the stdlib csv writer (RFC 4180 minimal quoting, CRLF record
+    terminators — stdlib quotes bare-LF fields exactly like the reference
+    engine's additive quoted_match) with the UTF-8 BOM emitted once at stream
+    start. Type serialization is upstream per-cell through serialize_csv_value
+    over the RAW record: apply_timezone never runs in the csv path — the
+    instant is the value, wall-clock conversion is xlsx/html rendering."""
     translations = {**load_translations(config["locale"]), **config.get("translations", {})}
     workbook, _sheet, data_start_row, static_rows, col_mapping, max_col = _scan_xlsx_template(
         template_path, config.get("field_mapping", {}), translations
     )
     workbook.close()
+
+    output_stream.write("\ufeff")
+    writer = _csv_module.writer(output_stream, lineterminator="\r\n", quoting=_csv_module.QUOTE_MINIMAL)
+
     for row_no in range(1, data_start_row):
-        output_stream.write(convert_to_csv_row(_values_from_sparse(static_rows.get(row_no, {}), max_col)))
+        static_values = _values_from_sparse(static_rows.get(row_no, {}), max_col)
+        writer.writerow([
+            "" if v is None else (canonical_js_number(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v))
+            for v in static_values
+        ])
+
+    fields_meta = (config.get("metadata", {}) or {}).get("fields") or {}
     async for record in _aiter_data(config["data"]):
-        row_data: list[Any] = []
-        for col_number in sorted(col_mapping):
+        # sparse-position construction mirroring the reference: holes in the
+        # template column positions render as empty cells, never collapsing
+        # the column alignment.
+        sparse: dict[int, str] = {}
+        for col_number in col_mapping:
             mapped = resolve_field_name(col_mapping[col_number], config.get("field_mapping", {}))
-            value = _prepare_typed_value(record, mapped, config.get("metadata", {}), config.get("default_timezone", "Europe/Rome"))
-            row_data.append(value if value is not None else "")
-        output_stream.write(convert_to_csv_row(row_data))
+            meta = fields_meta.get(mapped) or {}
+            sparse[col_number] = serialize_csv_value(record.get(mapped), meta.get("type"))
+        row_data = [sparse.get(c, "") for c in range(1, max_col + 1)]
+        writer.writerow(row_data)
     output_stream.end()
 
 

@@ -134,3 +134,95 @@ def convert_to_csv_row(values: list[Any]) -> str:
             text = '"' + text.replace('"', '""') + '"'
         out.append(text)
     return ",".join(out) + "\n"
+
+
+def canonical_js_number(value: Any) -> str:
+    """ECMAScript Number::toString shortest round-trip — the canonical csv
+    number form, byte-mirror of the reference. Python repr() yields the same
+    shortest digit sequence; this reformats it by the ECMA decimal/exponent
+    rules (decimal notation inside the spec range, exponential outside,
+    unpadded lowercase exponent). Verified digit-exact against node on the
+    boundary family (0.1+0.2, 1e-6/1e21 edges, 5e-7, integral floats)."""
+    if isinstance(value, int):
+        return str(value)
+    v = float(value)
+    if v != v:
+        return "NaN"
+    if v == 0:
+        return "0"
+    sign = "-" if v < 0 else ""
+    r = repr(abs(v))
+    if "e" in r or "E" in r:
+        mantissa, exp_s = r.lower().split("e")
+        exp10 = int(exp_s)
+    else:
+        mantissa, exp10 = r, 0
+    if "." in mantissa:
+        intpart, fracpart = mantissa.split(".")
+    else:
+        intpart, fracpart = mantissa, ""
+    raw = intpart + fracpart
+    point_pos = len(intpart) + exp10
+    digits = (raw.lstrip("0") or "0").rstrip("0") or "0"
+    if digits == "0":
+        return "0"
+    lead_zeros = len(raw) - len(raw.lstrip("0"))
+    n = point_pos - lead_zeros
+    k = len(digits)
+    if k <= n <= 21:
+        return sign + digits + "0" * (n - k)
+    if 0 < n <= 21:
+        return sign + digits[:n] + "." + digits[n:]
+    if -6 < n <= 0:
+        return sign + "0." + "0" * (-n) + digits
+    mant = digits[0] + ("." + digits[1:] if k > 1 else "")
+    e = n - 1
+    return sign + mant + "e" + ("+" if e >= 0 else "-") + str(abs(e))
+
+def canonical_iso_utc(value: Any) -> str | None:
+    """Canonical ISO-UTC instant form — byte-mirror of the reference TS
+    `canonicalIsoUtc` (csv-serializer.ts): exactly 3 millis digits, Z suffix.
+    Naive date-time inputs are read as UTC — the platform's storage zone is
+    UTC by construction; unlike JS (process-local) and unlike the xlsx/html
+    path, the csv serializer never interprets wall clock. Returns None for
+    unparseable values — the caller decides the verbatim passthrough."""
+    dt: datetime
+    if isinstance(value, datetime):
+        dt = value
+    elif isinstance(value, str):
+        trimmed = value.strip()
+        try:
+            dt = datetime.fromisoformat(trimmed)
+        except ValueError:
+            return None
+    else:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    # exactly 3 millis digits, truncation — the JS Date millisecond precision
+    return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
+
+
+def serialize_csv_value(value: Any, field_type: str | None = None) -> str:
+    """Canonical csv type serialization — byte-mirror of the reference TS
+    `serializeCsvValue`. csv is a DATA surface (user-ratified design
+    2026-12-17): machine-canonical forms, never locale-shaped, never
+    zone-converted. Strings pass verbatim ALWAYS — including formula-leading
+    values: no injection mangling, the bytes are the data."""
+    if value is None:
+        return ""
+    if field_type in ("date", "datetime"):
+        canonical = canonical_iso_utc(value)
+        if canonical is not None:
+            return canonical
+        return str(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return canonical_js_number(value)
+    if isinstance(value, datetime):
+        canonical = canonical_iso_utc(value)
+        return canonical if canonical is not None else str(value)
+    return str(value)
