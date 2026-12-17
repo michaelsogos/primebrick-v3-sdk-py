@@ -208,6 +208,7 @@ async def export_csv(template_path: str, output_stream: Any, config: dict[str, A
                 locale=config["locale"],
                 record=record,
                 timezone_field=meta.get("timezoneField") or meta.get("timezone_field"),
+                currency_field=meta.get("currencyField") or meta.get("currency_field"),
                 default_timezone=default_timezone,
             )
         row_data = [sparse.get(c, "") for c in range(1, max_col + 1)]
@@ -289,21 +290,41 @@ async def export_html(template_path: str, output_stream: Any, config: dict[str, 
                 # Byte-mirror of the reference if/else structure: empty/null
                 # values fall through to the type branches (they render "").
                 if field_metadata.get("pattern") and value not in (None, ""):
-                    from .export_ldml import (
-                        cached_parse_ldml,
-                        format_pattern_civil_value,
-                        format_pattern_value,
+                    from .export_numeric import (
+                        cached_parse_numeric,
+                        classify_export_pattern,
+                        render_numeric_value,
+                        resolve_numeric_culture_key,
                     )
 
-                    parsed = cached_parse_ldml(field_metadata["pattern"], mapped)
-                    if typ == "dateonly":
-                        rendered = format_pattern_civil_value(value, parsed, config["locale"])
+                    if classify_export_pattern(field_metadata["pattern"]) == "numeric":
+                        # Dev numeric pattern wins (Fase 3b) — html is the human
+                        # surface: naked renders in the REQUEST culture, :{raw}
+                        # pins invariant even here. ¤ resolves per-row from the
+                        # row's own currency data. Byte-mirror of the reference.
+                        if isinstance(value, (int, float)) and not isinstance(value, bool):
+                            parsed_num = cached_parse_numeric(field_metadata["pattern"], mapped)
+                            currency_key = field_metadata.get("currencyField") or field_metadata.get("currency_field")
+                            value = render_numeric_value(parsed_num, value, {
+                                "cultureKey": resolve_numeric_culture_key(parsed_num, "html", config["locale"]),
+                                "currencyCode": record.get(currency_key) if currency_key else None,
+                            })
                     else:
-                        rendered = format_pattern_value(
-                            value, parsed, config["locale"], record, tz_key, default_timezone
+                        from .export_ldml import (
+                            cached_parse_ldml,
+                            format_pattern_civil_value,
+                            format_pattern_value,
                         )
-                    if rendered is not None:
-                        value = rendered
+
+                        parsed = cached_parse_ldml(field_metadata["pattern"], mapped)
+                        if typ == "dateonly":
+                            rendered = format_pattern_civil_value(value, parsed, config["locale"])
+                        else:
+                            rendered = format_pattern_value(
+                                value, parsed, config["locale"], record, tz_key, default_timezone
+                            )
+                        if rendered is not None:
+                            value = rendered
                 elif typ == "date":
                     value = format_html_date(value, config["locale"], tz, default_timezone, False)
                 elif typ == "datetime":
@@ -440,14 +461,38 @@ async def export_xlsx(template_path: str, output_stream: Any, config: dict[str, 
                 else:
                     cell.number_format = get_excel_datetime_pattern(config["locale"])
             elif typ == "number":
-                cell.number_format = get_excel_number_pattern(display_decimal_cap(scale))
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), None
+                    )
+                else:
+                    cell.number_format = get_excel_number_pattern(display_decimal_cap(scale))
             elif typ == "currency":
                 currency_code = record.get(cell_meta.get("currencyField") or cell_meta.get("currency_field")) or "EUR"
-                cell.number_format = get_excel_currency_pattern(
-                    config["locale"], currency_code, currency_decimal_width(currency_code, scale)
-                )
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), currency_code
+                    )
+                else:
+                    cell.number_format = get_excel_currency_pattern(
+                        config["locale"], currency_code, currency_decimal_width(currency_code, scale)
+                    )
             elif typ == "percentage":
-                cell.number_format = get_excel_percentage_pattern(display_decimal_cap(scale))
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), None
+                    )
+                else:
+                    cell.number_format = get_excel_percentage_pattern(display_decimal_cap(scale))
             elif isinstance(value, datetime):
                 # untyped datetime fallback — observably the reference
                 # default when no metadata drives the format.

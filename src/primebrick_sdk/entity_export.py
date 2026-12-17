@@ -118,15 +118,28 @@ async def stream_entity_export(opts: dict[str, Any], query: dict[str, Any], res:
     for col in cols:
         dev_pattern = (format_fields.get(col["key"]) or {}).get("pattern")
         if dev_pattern is not None:
-            from .export_ldml import parse_ldml_pattern, validate_ldml_for_column
+            # Two disjoint grammars (Fase 3b): the digit tokens 0/# classify
+            # the numeric family; everything else routes datetime. Each family
+            # carries its own construction-error surface — byte-mirror of the
+            # reference dispatch, misuse is loud never silent.
+            from .export_numeric import classify_export_pattern, parse_numeric_pattern, validate_numeric_for_column
 
             derived = export_field_metadata(col)
-            validate_ldml_for_column(
-                parse_ldml_pattern(dev_pattern, col["key"]),
-                derived.get("type"),
-                derived.get("timezoneField") or derived.get("timezone_field"),
-                col["key"],
-            )
+            if classify_export_pattern(dev_pattern) == "numeric":
+                validate_numeric_for_column(
+                    parse_numeric_pattern(dev_pattern, col["key"]),
+                    derived.get("type"),
+                    col["key"],
+                )
+            else:
+                from .export_ldml import parse_ldml_pattern, validate_ldml_for_column
+
+                validate_ldml_for_column(
+                    parse_ldml_pattern(dev_pattern, col["key"]),
+                    derived.get("type"),
+                    derived.get("timezoneField") or derived.get("timezone_field"),
+                    col["key"],
+                )
 
     filename = f"{entity_name}-export-{_export_timestamp()}.{file_type}"
     # Python HttpResponse is buffered and explicit-status; write_head(200)

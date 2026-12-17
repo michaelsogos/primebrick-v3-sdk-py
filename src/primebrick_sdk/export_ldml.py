@@ -206,8 +206,8 @@ def validate_ldml_for_column(
     timezoneField."""
     if export_type not in ("datetime", "date", "dateonly"):
         raise Error(
-            f'export pattern for column "{column_key}" declared on type "{export_type}" — '
-            "datetime-family patterns are the Fase-3a surface (numeric patterns arrive with Fase 3b)"
+            f'export pattern for column "{column_key}": datetime-family pattern on type "{export_type}" — '
+            "the pattern family must match the column type family (datetime patterns apply to datetime/date/dateonly)"
         )
     if export_type == "dateonly":
         time_token = next((t for t in parsed["tokens"] if t["kind"] in _TIME_KINDS), None)

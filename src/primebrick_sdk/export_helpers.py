@@ -340,6 +340,7 @@ def serialize_csv_value(
     locale: str = "en-GB",
     record: dict[str, Any] | None = None,
     timezone_field: str | None = None,
+    currency_field: str | None = None,
     default_timezone: str = "UTC",
 ) -> str:
     """Canonical csv type serialization — byte-mirror of the reference TS
@@ -355,6 +356,23 @@ def serialize_csv_value(
     passthrough, never hidden corruption."""
     if value is None:
         return ""
+    if (
+        pattern
+        and field_type in ("number", "currency", "percentage")
+        and isinstance(value, (int, float))
+        and not isinstance(value, bool)
+    ):
+        # Dev numeric pattern wins (Fase 3b): culture resolution is F8 — naked
+        # renders culture-INVARIANT on this data surface, the suffix pins
+        # explicitly; ¤ resolves per-row from the row's own currency data.
+        # Byte-mirror of the reference.
+        from .export_numeric import cached_parse_numeric, render_numeric_value, resolve_numeric_culture_key
+
+        parsed_num = cached_parse_numeric(pattern, "")
+        return render_numeric_value(parsed_num, value, {
+            "cultureKey": resolve_numeric_culture_key(parsed_num, "csv", locale),
+            "currencyCode": (record or {}).get(currency_field) if currency_field else None,
+        })
     if pattern and field_type in ("date", "datetime"):
         from .export_ldml import cached_parse_ldml, format_pattern_value
 
