@@ -136,13 +136,27 @@ def parse_ldml_pattern(pattern: str, column_key: str) -> dict[str, Any]:
                 literal += "'"
                 i += 2
                 continue
-            close = body.find("'", i + 1)
-            if close == -1:
+            # ICU quoting semantics: inside a quoted section a doubled '' is a
+            # literal apostrophe, NOT the close — the quote closes only at a
+            # single undoubled '. A naive find-close would eat the escape and
+            # lose the apostrophe (measured divergence, fixed in both languages).
+            j = i + 1
+            segment_closed = False
+            while j < len(body):
+                if body[j] == "'":
+                    if j + 1 < len(body) and body[j + 1] == "'":
+                        literal += "'"
+                        j += 2
+                        continue
+                    segment_closed = True
+                    break
+                literal += body[j]
+                j += 1
+            if not segment_closed:
                 raise Error(
                     f'export pattern for column "{column_key}": unterminated quoted literal in "{pattern}"'
                 )
-            literal += body[i + 1 : close]
-            i = close + 1
+            i = j + 1
             continue
         hit = next((tok for tok in _TOKEN_TABLE if body.startswith(tok[0], i)), None)
         if hit:
