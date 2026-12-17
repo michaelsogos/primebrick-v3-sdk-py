@@ -332,14 +332,41 @@ def canonical_iso_utc(value: Any) -> str | None:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
 
 
-def serialize_csv_value(value: Any, field_type: str | None = None) -> str:
+def serialize_csv_value(
+    value: Any,
+    field_type: str | None = None,
+    *,
+    pattern: str | None = None,
+    locale: str = "en-GB",
+    record: dict[str, Any] | None = None,
+    timezone_field: str | None = None,
+    default_timezone: str = "UTC",
+) -> str:
     """Canonical csv type serialization — byte-mirror of the reference TS
     `serializeCsvValue`. csv is a DATA surface (user-ratified design
     2026-12-17): machine-canonical forms, never locale-shaped, never
     zone-converted. Strings pass verbatim ALWAYS — including formula-leading
-    values: no injection mangling, the bytes are the data."""
+    values: no injection mangling, the bytes are the data.
+
+    Dev pattern override (Fase 3a): when present the datetime-family value
+    renders through the LDML pattern in the request culture, never the
+    canonical machine form — conversion ONLY where the pattern declares it
+    (F6). Unparseable input keeps the canonical doctrine: verbatim
+    passthrough, never hidden corruption."""
     if value is None:
         return ""
+    if pattern and field_type in ("date", "datetime"):
+        from .export_ldml import cached_parse_ldml, format_pattern_value
+
+        parsed = cached_parse_ldml(pattern, timezone_field or "")
+        rendered = format_pattern_value(value, parsed, locale, record or {}, timezone_field, default_timezone)
+        return rendered if rendered is not None else str(value)
+    if pattern and field_type == "dateonly":
+        from .export_ldml import cached_parse_ldml, format_pattern_civil_value
+
+        parsed = cached_parse_ldml(pattern, "")
+        rendered = format_pattern_civil_value(value, parsed, locale)
+        return rendered if rendered is not None else str(value)
     if field_type in ("date", "datetime"):
         canonical = canonical_iso_utc(value)
         if canonical is not None:

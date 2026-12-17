@@ -100,6 +100,34 @@ async def stream_entity_export(opts: dict[str, Any], query: dict[str, Any], res:
     file_type = query.get("file_type")
     locale = query.get("locale") or "en-GB"
 
+    if cfg.get("columns"):
+        wanted = list(cfg["columns"])
+        cols = sorted(
+            [c for c in (meta.get("columns") or []) if c.get("key") in wanted],
+            key=lambda c: wanted.index(c["key"]),
+        )
+    else:
+        cols = default_export_columns(meta)
+
+    # --- dev pattern validation FIRST — before any response header: a
+    # malformed dev pattern is a loud construction error that must surface
+    # as a refusal, never as a 200 with a broken stream. Byte-mirror of the
+    # reference ordering (Fase 3a).
+    formats = cfg.get("formats") or {}
+    format_fields = formats.get("fields") or {}
+    for col in cols:
+        dev_pattern = (format_fields.get(col["key"]) or {}).get("pattern")
+        if dev_pattern is not None:
+            from .export_ldml import parse_ldml_pattern, validate_ldml_for_column
+
+            derived = export_field_metadata(col)
+            validate_ldml_for_column(
+                parse_ldml_pattern(dev_pattern, col["key"]),
+                derived.get("type"),
+                derived.get("timezoneField") or derived.get("timezone_field"),
+                col["key"],
+            )
+
     filename = f"{entity_name}-export-{_export_timestamp()}.{file_type}"
     # Python HttpResponse is buffered and explicit-status; write_head(200)
     # is the exact equivalent of the TS ServerResponse default 200 status.
@@ -110,15 +138,6 @@ async def stream_entity_export(opts: dict[str, Any], query: dict[str, Any], res:
             "Content-Disposition": f'attachment; filename="{filename}"',
         },
     )
-
-    if cfg.get("columns"):
-        wanted = list(cfg["columns"])
-        cols = sorted(
-            [c for c in (meta.get("columns") or []) if c.get("key") in wanted],
-            key=lambda c: wanted.index(c["key"]),
-        )
-    else:
-        cols = default_export_columns(meta)
 
     resolver = cfg.get("dict_resolver") or cfg.get("dictResolver")
     try:
@@ -133,7 +152,15 @@ async def stream_entity_export(opts: dict[str, Any], query: dict[str, Any], res:
     for col in cols:
         key = col["key"]
         field_mapping[key] = key
-        fields[key] = export_field_metadata(col)
+        # Dev pattern override (Fase 3a): validated above — before the first
+        # response byte — so a malformed pattern is a loud construction
+        # error, never a mid-stream failure. The overlay wins over meta
+        # derivation in every consumption layer.
+        dev_pattern = (format_fields.get(key) or {}).get("pattern")
+        if dev_pattern is not None:
+            fields[key] = {**export_field_metadata(col), "pattern": dev_pattern}
+        else:
+            fields[key] = export_field_metadata(col)
         translations[f"col_{key}"] = dictionary.get(col.get("label_key")) or humanize(key)
 
     def cap(value: str) -> str:

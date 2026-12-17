@@ -132,6 +132,27 @@ def _prepare_typed_value(record: dict[str, Any], mapped: str, metadata: dict[str
     if field_metadata and value not in (None, ""):
         typ = field_metadata.get("type")
         if typ in ("date", "datetime"):
+            if field_metadata.get("pattern"):
+                # Dev pattern wins (Fase 3a): the serial bakes the wall-clock
+                # of the DECLARED zone resolution — never the ambient toggle.
+                # Byte-mirror of the reference: components re-anchored as a
+                # naive datetime (openpyxl rejects tz-aware), exactly the
+                # parse_civil_date wall-anchor doctrine.
+                from .export_ldml import cached_parse_ldml, resolve_wall_components
+
+                wall = resolve_wall_components(
+                    value,
+                    cached_parse_ldml(field_metadata["pattern"], mapped),
+                    record,
+                    field_metadata.get("timezoneField") or field_metadata.get("timezone_field"),
+                    default_timezone,
+                )
+                if wall:
+                    return datetime(
+                        wall["year"], wall["month"], wall["day"],
+                        wall["hour"], wall["minute"], wall["second"],
+                    )
+                return value
             tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
             tz = record.get(tz_key) if tz_key else None
             return apply_timezone(value, tz, default_timezone)
@@ -168,6 +189,7 @@ async def export_csv(template_path: str, output_stream: Any, config: dict[str, A
         ])
 
     fields_meta = (config.get("metadata", {}) or {}).get("fields") or {}
+    default_timezone = config.get("default_timezone", "UTC")
     async for record in _aiter_data(config["data"]):
         # sparse-position construction mirroring the reference: holes in the
         # template column positions render as empty cells, never collapsing
@@ -176,7 +198,18 @@ async def export_csv(template_path: str, output_stream: Any, config: dict[str, A
         for col_number in col_mapping:
             mapped = resolve_field_name(col_mapping[col_number], config.get("field_mapping", {}))
             meta = fields_meta.get(mapped) or {}
-            sparse[col_number] = serialize_csv_value(record.get(mapped), meta.get("type"))
+            # Dev pattern override context (Fase 3a) — byte-mirror of the
+            # reference buildCsvDataRow hints: the RAW record flows in so
+            # per-row zone resolution reads the row's own siblings.
+            sparse[col_number] = serialize_csv_value(
+                record.get(mapped),
+                meta.get("type"),
+                pattern=meta.get("pattern"),
+                locale=config["locale"],
+                record=record,
+                timezone_field=meta.get("timezoneField") or meta.get("timezone_field"),
+                default_timezone=default_timezone,
+            )
         row_data = [sparse.get(c, "") for c in range(1, max_col + 1)]
         writer.writerow(row_data)
     output_stream.end()
@@ -250,7 +283,28 @@ async def export_html(template_path: str, output_stream: Any, config: dict[str, 
                 typ = field_metadata.get("type")
                 tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
                 tz = record.get(tz_key) if tz_key else None
-                if typ == "date":
+                # Dev pattern override (Fase 3a) — wins over every default
+                # rendering: byte-exact LDML output in the request culture,
+                # zone conversion only where the pattern declares it.
+                # Byte-mirror of the reference if/else structure: empty/null
+                # values fall through to the type branches (they render "").
+                if field_metadata.get("pattern") and value not in (None, ""):
+                    from .export_ldml import (
+                        cached_parse_ldml,
+                        format_pattern_civil_value,
+                        format_pattern_value,
+                    )
+
+                    parsed = cached_parse_ldml(field_metadata["pattern"], mapped)
+                    if typ == "dateonly":
+                        rendered = format_pattern_civil_value(value, parsed, config["locale"])
+                    else:
+                        rendered = format_pattern_value(
+                            value, parsed, config["locale"], record, tz_key, default_timezone
+                        )
+                    if rendered is not None:
+                        value = rendered
+                elif typ == "date":
                     value = format_html_date(value, config["locale"], tz, default_timezone, False)
                 elif typ == "datetime":
                     value = format_html_date(value, config["locale"], tz, default_timezone, True)
@@ -366,9 +420,25 @@ async def export_xlsx(template_path: str, output_stream: Any, config: dict[str, 
             typ = cell_meta.get("type")
             scale = cell_meta.get("precision") if isinstance(cell_meta.get("precision"), int) else None
             if typ in ("date", "dateonly"):
-                cell.number_format = get_excel_date_pattern(config["locale"])
+                # Dev pattern wins (Fase 3a): LDML converts to numFmt with
+                # culture pinning — byte-mirror of the reference branches.
+                if cell_meta.get("pattern"):
+                    from .export_ldml import cached_parse_ldml, ldml_to_excel_numfmt
+
+                    cell.number_format = ldml_to_excel_numfmt(
+                        cached_parse_ldml(cell_meta["pattern"], mapped), config["locale"]
+                    )
+                else:
+                    cell.number_format = get_excel_date_pattern(config["locale"])
             elif typ == "datetime":
-                cell.number_format = get_excel_datetime_pattern(config["locale"])
+                if cell_meta.get("pattern"):
+                    from .export_ldml import cached_parse_ldml, ldml_to_excel_numfmt
+
+                    cell.number_format = ldml_to_excel_numfmt(
+                        cached_parse_ldml(cell_meta["pattern"], mapped), config["locale"]
+                    )
+                else:
+                    cell.number_format = get_excel_datetime_pattern(config["locale"])
             elif typ == "number":
                 cell.number_format = get_excel_number_pattern(display_decimal_cap(scale))
             elif typ == "currency":
