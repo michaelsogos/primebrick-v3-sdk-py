@@ -72,7 +72,95 @@ def _fixed_decimal_text(value: float | int, precision: int) -> str:
     return f"{dec:.{precision}f}"
 
 
-def format_html_number(value: float | int | None, locale: str, precision: int = 2) -> str:
+# ---------------------------------------------------------------------------
+# locale formatting tables — probe-derived from the node Intl/ICU reference,
+# conformance-enforced byte-exactly. Adding a locale = measuring the reference
+# and adding rows here; the harness adjudicates every byte.
+# ---------------------------------------------------------------------------
+
+# group/decimal separators per locale. Fallback en-GB — the platform default.
+_LOCALE_SEPARATORS = {
+    "en-GB": (",", "."),
+    "it-IT": (".", ","),
+}
+
+# currency DISPLAY string per (locale, code) — CLDR carries a symbol only
+# where the locale data defines one, otherwise the fallback is the ISO code
+# itself (the CLDR fallback rule, mirrored honestly).
+_CURRENCY_DISPLAY = {
+    ("it-IT", "EUR"): "\u20ac",
+    ("en-GB", "EUR"): "\u20ac",
+    ("en-GB", "USD"): "US$",
+    ("en-GB", "JPY"): "JP\u00a5",
+}
+
+# currency placement per locale — probe-measured:
+# it-IT: number + U+00A0 + display-after; en-GB: display-before, no space.
+_CURRENCY_AFTER = {"it-IT": True, "en-GB": False}
+
+# ISO 4217 minor units — the fiscal decimal width is a fact of the currency.
+# Table of exercised currencies; fallback 2 mirrors the platform FE helper.
+_MINOR_UNITS = {"EUR": 2, "USD": 2, "JPY": 0, "KWD": 3}
+
+
+def _separators(locale: str) -> tuple[str, str]:
+    return _LOCALE_SEPARATORS.get(locale, _LOCALE_SEPARATORS["en-GB"])
+
+
+def display_decimal_cap(scale: int | None) -> int:
+    """Byte-mirror of the reference displayDecimalCap — ratified F5: never
+    fewer than 5 decimal digits available, extended by the physical pg scale."""
+    return max(5, scale or 0)
+
+
+def currency_minor_units(code: str) -> int:
+    return _MINOR_UNITS.get(code, 2)
+
+
+def currency_decimal_width(code: str, scale: int | None) -> int:
+    """Ratified F5 Q2: max(fiscal minor units, physical scale)."""
+    return max(currency_minor_units(code), scale or 0)
+
+
+def _round_cap_text(value: float | int, cap: int) -> str:
+    """Decimal text rounded at cap but NEVER zero-padded — quality preserved,
+    noise never (ratified F5 Q1 no-padding)."""
+    quantum = Decimal(1).scaleb(-cap)
+    dec = Decimal(str(value)).quantize(quantum, rounding=ROUND_HALF_UP)
+    text = f"{dec:.{cap}f}" if cap > 0 else f"{dec:.0f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _group_whole(whole: str, sep: str) -> str:
+    # Ratified GROUP: grouping-always — every integer part of 4+ digits
+    # groups, every locale. Uniform by construction; xlsx groups always
+    # by format. (CLDR minimumGroupingDigits deliberately overridden.)
+    if len(whole) < 4:
+        return whole
+    rev = whole[::-1]
+    return sep.join(rev[i:i + 3] for i in range(0, len(rev), 3))[::-1]
+
+
+def format_html_number(value: float | int | None, locale: str, precision: int = 5) -> str:
+    """`precision` is the display CAP (display_decimal_cap at call site) —
+    up to cap decimals, zero padding. Byte-mirror of the ratified reference."""
+    if value is None:
+        return ""
+    text = _round_cap_text(value, precision)
+    negative = text.startswith("-")
+    if negative:
+        text = text[1:]
+    whole, dot, frac = text.partition(".")
+    group_sep, decimal_sep = _separators(locale)
+    whole = _group_whole(whole, group_sep)
+    return ("-" if negative else "") + whole + (decimal_sep + frac if dot else "")
+
+
+def format_html_currency(value: float | int | None, locale: str, currency_code: str, precision: int = 2) -> str:
+    """Money is the ONLY padded surface — fiscal fixed width (ratified F5).
+    `precision` is currency_decimal_width(code, scale) resolved per-row."""
     if value is None:
         return ""
     text = _fixed_decimal_text(value, precision)
@@ -80,15 +168,28 @@ def format_html_number(value: float | int | None, locale: str, precision: int = 
     if negative:
         text = text[1:]
     whole, dot, frac = text.partition(".")
-    # ICU minimumGroupingDigits: it-IT does not group four-digit numbers;
-    # en-GB groups from 1,000 upward. Measured explicitly against the runtime.
-    grouping = len(whole.lstrip("0")) >= 4 if locale == "en-GB" else len(whole.lstrip("0")) >= 5
-    if grouping:
-        sep = "," if locale == "en-GB" else "."
-        rev = whole[::-1]
-        whole = sep.join(rev[i:i + 3] for i in range(0, len(rev), 3))[::-1]
-    decimal_sep = "." if locale == "en-GB" else ","
-    return ("-" if negative else "") + whole + (decimal_sep + frac if dot else "")
+    group_sep, decimal_sep = _separators(locale)
+    whole = _group_whole(whole, group_sep)
+    number = ("-" if negative else "") + whole + (decimal_sep + frac if dot else "")
+    display = _CURRENCY_DISPLAY.get((locale, currency_code), currency_code)
+    if _CURRENCY_AFTER.get(locale, False):
+        return number + "\u00a0" + display
+    return display + number
+
+
+def format_html_percentage(value: float | int | None, locale: str, precision: int = 5) -> str:
+    """Canonical fraction x 100 — percent is a display transform of the
+    fraction. No-padding cap semantics like plain numbers."""
+    if value is None:
+        return ""
+    text = _round_cap_text(value * 100, precision)
+    negative = text.startswith("-")
+    if negative:
+        text = text[1:]
+    whole, dot, frac = text.partition(".")
+    group_sep, decimal_sep = _separators(locale)
+    whole = _group_whole(whole, group_sep)
+    return ("-" if negative else "") + whole + (decimal_sep + frac if dot else "") + "%"
 
 
 def get_excel_date_pattern(locale: str) -> str:
@@ -99,8 +200,34 @@ def get_excel_datetime_pattern(locale: str) -> str:
     return "dd/mm/yyyy hh:mm:ss"
 
 
-def get_excel_number_pattern(precision: int) -> str:
-    return "#,##0" if precision == 0 else "#,##0." + ("0" * precision)
+def get_excel_number_pattern(cap: int) -> str:
+    # `#` digits are OPTIONAL in numFmt — no-padding quality standard (F5).
+    return "#,##0" if cap == 0 else "#,##0." + ("#" * cap)
+
+
+def get_excel_currency_pattern(locale: str, currency_code: str, precision: int) -> str:
+    """Money padded at the fiscal width — the ONLY padded numFmt surface.
+    Placement/display mirror the html probe facts."""
+    display = _CURRENCY_DISPLAY.get((locale, currency_code), currency_code)
+    number = "#,##0" if precision == 0 else "#,##0." + ("0" * precision)
+    if _CURRENCY_AFTER.get(locale, False):
+        return number + '"' + display + '"'
+    return '"' + display + '"' + number
+
+
+def get_excel_percentage_pattern(cap: int) -> str:
+    decimals = "." + ("#" * cap) if cap > 0 else ""
+    return "0" + decimals + "%"
+
+
+def parse_civil_date(value):
+    """Byte-mirror of the reference parseCivilDate: face-value midnight-UTC,
+    never zone-shifted — a civil date is not an instant."""
+    # NAIVE midnight like the reference wall-anchor chain: the xlsx serial
+    # carries exactly the face-value components; openpyxl rejects tz-aware.
+    if isinstance(value, datetime):
+        return datetime(value.year, value.month, value.day)
+    return datetime.strptime(str(value)[:10], "%Y-%m-%d")
 
 
 def js_number_to_string(value: int | float) -> str:
@@ -217,6 +344,13 @@ def serialize_csv_value(value: Any, field_type: str | None = None) -> str:
         canonical = canonical_iso_utc(value)
         if canonical is not None:
             return canonical
+        return str(value)
+    if field_type == "dateonly":
+        # Civil calendar date — YYYY-MM-DD verbatim, never an instant
+        # (ratified F2-a). A hydrated datetime strips to its calendar day.
+        if isinstance(value, datetime):
+            canonical = canonical_iso_utc(value)
+            return canonical[:10] if canonical else str(value)
         return str(value)
     if isinstance(value, bool):
         return "true" if value else "false"

@@ -26,8 +26,18 @@ from .export_helpers import (
     apply_timezone,
     canonical_js_number,
     convert_to_csv_row,
+    display_decimal_cap,
+    currency_decimal_width,
+    format_html_currency,
     format_html_date,
     format_html_number,
+    format_html_percentage,
+    get_excel_currency_pattern,
+    get_excel_date_pattern,
+    get_excel_datetime_pattern,
+    get_excel_number_pattern,
+    get_excel_percentage_pattern,
+    parse_civil_date,
     serialize_csv_value,
 )
 
@@ -119,10 +129,16 @@ def _values_from_sparse(row_values: dict[int, Any], max_col: int) -> list[Any]:
 def _prepare_typed_value(record: dict[str, Any], mapped: str, metadata: dict[str, Any], default_timezone: str) -> Any:
     value = record.get(mapped)
     field_metadata = (metadata.get("fields") or {}).get(mapped)
-    if field_metadata and field_metadata.get("type") in ("date", "datetime") and value not in (None, ""):
-        tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
-        tz = record.get(tz_key) if tz_key else None
-        return apply_timezone(value, tz, default_timezone)
+    if field_metadata and value not in (None, ""):
+        typ = field_metadata.get("type")
+        if typ in ("date", "datetime"):
+            tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
+            tz = record.get(tz_key) if tz_key else None
+            return apply_timezone(value, tz, default_timezone)
+        if typ == "dateonly":
+            # Civil calendar date — face-value midnight-UTC; apply_timezone
+            # NEVER runs: the day is the value, not an instant.
+            return parse_civil_date(value)
     return value
 
 
@@ -238,9 +254,29 @@ async def export_html(template_path: str, output_stream: Any, config: dict[str, 
                     value = format_html_date(value, config["locale"], tz, default_timezone, False)
                 elif typ == "datetime":
                     value = format_html_date(value, config["locale"], tz, default_timezone, True)
+                elif typ == "dateonly":
+                    # Civil date in fixed UTC — the locale rendering can never
+                    # shift the day across a zone boundary.
+                    if value not in (None, ""):
+                        value = format_html_date(value, config["locale"], "UTC", "UTC", False)
+                elif typ == "boolean":
+                    # Canonical lowercase true/false — ratified F1-a, never
+                    # localized. Explicit form: python str(bool) would diverge.
+                    if value is not None:
+                        value = "true" if value in (True, "true") else "false"
                 elif typ == "number":
-                    precision = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else 2
-                    value = format_html_number(value, config["locale"], precision)
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_number(value, config["locale"], display_decimal_cap(scale))
+                elif typ == "currency":
+                    currency_code = record.get(field_metadata.get("currencyField") or field_metadata.get("currency_field")) or "EUR"
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_currency(
+                        value, config["locale"], currency_code,
+                        currency_decimal_width(currency_code, scale),
+                    )
+                elif typ == "percentage":
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_percentage(value, config["locale"], display_decimal_cap(scale))
             formatted[mapped] = value
         records.append(formatted)
     html = render_handlebars_subset(processed, {"data": records, **translations}, records)
@@ -319,14 +355,32 @@ async def export_xlsx(template_path: str, output_stream: Any, config: dict[str, 
             row_data.append(value if value is not None else "")
 
         target_row = data_start_row if first_record else row_count + 1
+        fields_meta = (config.get("metadata", {}) or {}).get("fields") or {}
         for idx, value in enumerate(row_data, start=1):
             cell = sheet.cell(row=target_row, column=idx)
             cell.value = value
             cell.number_format = "General"
-            if isinstance(value, datetime):
-                # ExcelJS assigns this built-in date format when a Date value
-                # has no explicit numFmt; openpyxl's default differs, so the
-                # conformance adapter sets the observable format explicitly.
+            col_key = sorted_cols[idx - 1]
+            mapped = resolve_field_name(col_mapping[col_key], config.get("field_mapping", {}))
+            cell_meta = fields_meta.get(mapped) or {}
+            typ = cell_meta.get("type")
+            scale = cell_meta.get("precision") if isinstance(cell_meta.get("precision"), int) else None
+            if typ in ("date", "dateonly"):
+                cell.number_format = get_excel_date_pattern(config["locale"])
+            elif typ == "datetime":
+                cell.number_format = get_excel_datetime_pattern(config["locale"])
+            elif typ == "number":
+                cell.number_format = get_excel_number_pattern(display_decimal_cap(scale))
+            elif typ == "currency":
+                currency_code = record.get(cell_meta.get("currencyField") or cell_meta.get("currency_field")) or "EUR"
+                cell.number_format = get_excel_currency_pattern(
+                    config["locale"], currency_code, currency_decimal_width(currency_code, scale)
+                )
+            elif typ == "percentage":
+                cell.number_format = get_excel_percentage_pattern(display_decimal_cap(scale))
+            elif isinstance(value, datetime):
+                # untyped datetime fallback — observably the reference
+                # default when no metadata drives the format.
                 cell.number_format = "mm-dd-yy"
         if first_record:
             first_record = False

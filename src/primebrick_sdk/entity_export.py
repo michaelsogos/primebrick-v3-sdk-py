@@ -35,14 +35,43 @@ def default_export_columns(meta: dict[str, Any]) -> list[dict[str, Any]]:
     )
 
 
+def _numeric_scale(pg_type: str | None) -> int | None:
+    """Scale extraction from the physical pg_type — numeric(p,s) carries the
+    decimal scale as a fact of the column; every other form carries none."""
+    if not pg_type:
+        return None
+    match = re.fullmatch(r"numeric\(\d+,(\d+)\)", pg_type)
+    return int(match.group(1)) if match else None
+
+
 def export_field_metadata(col: dict[str, Any]) -> dict[str, Any]:
+    """Byte-mirror of the reference derivation — the meta knows, the export
+    never asks (export-formatting-engine lane Fase 2, user-ratified forks):
+    boolean/dateonly/currency/percentage/precision derive from type/uom/pg_type
+    with zero dev declaration."""
     toggle = col.get("datetime_iana_toggle") or {}
     tz_field = toggle.get("record_iana_field")
     typ = col.get("type")
+    uom = col.get("uom") or {}
+    scale = _numeric_scale(col.get("pg_type"))
+    precision = {"precision": scale} if scale is not None else {}
     if typ == "datetime":
         return {"type": "date", "timezoneField": tz_field} if tz_field else {"type": "datetime", "precision": "seconds"}
+    if typ == "date":
+        # A civil calendar date — never an instant, never zone-shifted in any
+        # format. (Time-of-day — meta format:"time" — is deliberately NOT
+        # derived here: zero real consumers exist and its persistence shape is
+        # unproven; it will be designed on evidence when the first consumer
+        # lands. Ratified scope exclusion, export-formatting-engine Fase 2 F3.)
+        return {"type": "dateonly"}
+    if typ == "boolean":
+        return {"type": "boolean"}
     if typ == "number":
-        return {"type": "number"}
+        if uom.get("kind") == "currency" and uom.get("field"):
+            return {"type": "currency", "currencyField": uom["field"], **precision}
+        if uom.get("kind") == "percent":
+            return {"type": "percentage", **precision}
+        return {"type": "number", **precision}
     return {"type": "string"}
 
 
