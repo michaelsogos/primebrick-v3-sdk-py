@@ -293,6 +293,12 @@ async def create_microservice(
             "icon_type": icon_type,
             "gateway_url": be_base_url,
             "endpoints": registrar_endpoints,
+            # owned schemas ride the register frame exactly like the TS
+            # reference (`schemas: this.config.schemas ?? []`) — the BE
+            # translations gateway discovers `<code>.translations` only for
+            # services whose registry row declares them; dropping them here
+            # made the brick's labels undiscoverable (404 Unknown module).
+            "schemas": list(schemas),
         },
         registrar_health,
         pkg_name=f"primebrick-{service_name}",
