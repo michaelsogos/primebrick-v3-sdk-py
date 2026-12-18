@@ -159,10 +159,10 @@ async def create_microservice(
         if not isinstance(hint, dict):
             return
         if hint.get("scope") == "global" and hint.get("name") == "service_message_key_material":
-            try:
-                await provider.refresh()
-            except Exception:
-                pass
+            # bare-await — reference fidelity (create-microservice.ts): a failed
+            # refresh surfaces in the subscription callback exactly like the TS
+            # counterpart; the reactive self-heal remains the safety net either way.
+            await provider.refresh()
 
     await nc.subscribe("secret_vault.rotated", cb=_on_vault_rotated)
     await nc.flush()
