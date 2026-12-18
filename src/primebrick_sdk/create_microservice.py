@@ -20,6 +20,7 @@ from .graceful_shutdown import GracefulShutdown
 from .http_server import HealthCheck, create_http_server
 from .logger import logger
 from .message_key_provider import MessageKeyProvider
+from .nav_derivation import derive_entity_nav
 from .rpc_router import compose_route_handlers
 from .secret_vault import SecretVaultReader
 from .service_registrar import ServiceRegistrar
@@ -65,6 +66,7 @@ async def create_microservice(
     route_handler: Any,
     internal_provenance: str,
     endpoints: dict[str, str],
+    nav: dict[str, Any] | None = None,
     db_patches: dict[str, Any] | None = None,
     db_banner: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
@@ -260,6 +262,19 @@ async def create_microservice(
     entities = sorted(d.get("entity_name") or d.get("entityName") for d in entity_decls)
     event_emits = [{"subject": f"events.{schema}.{e}.>"} for e in entities]
     registrar_endpoints: dict[str, Any] = {"health": "/health", **endpoints}
+    # Entity-nav derivation — the SAME entity decls that built the routes
+    # derive the module's navigation leaves (mirror of the TS wiring at
+    # create-microservice.ts: relation facets never leaf, dict under
+    # settings/enumerators, standard list+create from declared permissions,
+    # nav:false opt-out; authored leaves merge cosmetics only). The TS
+    # builtin-nav merge is vacuous in python by construction — dal-py carries
+    # no builtin entities, so the suppression set is empty and the merge is a
+    # documented passthrough, never a mock. The verbatim derived object rides
+    # endpoints.nav exactly like the reference — the BE merges it into module
+    # meta and the routes census at enrollment.
+    derived_nav = derive_entity_nav(entity_decls, nav, {"module_code": service_name, "suppress_entities": set()})
+    if derived_nav:
+        registrar_endpoints["nav"] = derived_nav
     if entities:
         registrar_endpoints["entities"] = entities
     registrar_endpoints["events"] = {"emits": event_emits}
