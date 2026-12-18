@@ -11,7 +11,6 @@ from __future__ import annotations
 import re
 from typing import Any, Awaitable, Callable
 
-from .entity_export import stream_entity_export
 from .rpc_router import Error, RpcRoute, ValidationError, make_rpc_router
 
 ENTITY_ACTIONS = (
@@ -338,13 +337,15 @@ def derive_actions(cfg: dict, registered: set) -> list[dict]:
         perms = op_permissions(cfg, action) if action else []
         perms = perms or []
         sentinel = next((p for p in perms if SENTINEL_RE.match(p)), None)
+        # insertion order is byte contract — the reference spread lands
+        # sentinel between permissions and enabled (entity-router.ts:630-635).
         entry = {
             "op": op,
             "permissions": [p for p in perms if not SENTINEL_RE.match(p)],
-            "enabled": bool(has_route and (overrides.get(op) or {}).get("enabled") is not False),
         }
         if sentinel:
             entry["sentinel"] = sentinel
+        entry["enabled"] = bool(has_route and (overrides.get(op) or {}).get("enabled") is not False)
         replacer = next((c for c in (cfg.get("custom_ops") or []) if c.get("crud_action") == op), None)
         if replacer:
             entry["endpoint"] = {"method": replacer["method"], "path": replacer["path"]}
@@ -471,6 +472,11 @@ def make_entity_router(config: dict) -> Callable:
     push("list", "GET", f"{base}/list", list_handler)
 
     async def export_handler(ctx):
+        # lazy import — the export engine carries openpyxl for the xlsx path;
+        # the router module itself must stay importable where the export
+        # dependency is absent (meta/list/CRUD never touch it).
+        from .entity_export import stream_entity_export
+
         parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
         validator = (config.get("schemas") or {}).get("export_query")
         q = validator(parsed) if validator else parsed
