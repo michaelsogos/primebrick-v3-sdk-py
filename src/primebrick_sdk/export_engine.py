@@ -20,7 +20,26 @@ from openpyxl import load_workbook
 from openpyxl.worksheet.filters import AutoFilter
 from openpyxl.worksheet.table import Table, TableColumn, TableStyleInfo
 
-from .export_helpers import apply_timezone, convert_to_csv_row, format_html_date, format_html_number
+import csv as _csv_module
+
+from .export_helpers import (
+    apply_timezone,
+    canonical_js_number,
+    convert_to_csv_row,
+    display_decimal_cap,
+    currency_decimal_width,
+    format_html_currency,
+    format_html_date,
+    format_html_number,
+    format_html_percentage,
+    get_excel_currency_pattern,
+    get_excel_date_pattern,
+    get_excel_datetime_pattern,
+    get_excel_number_pattern,
+    get_excel_percentage_pattern,
+    parse_civil_date,
+    serialize_csv_value,
+)
 
 BUNDLED_I18N: dict[str, dict[str, str]] = {
     "en-GB": {
@@ -110,28 +129,90 @@ def _values_from_sparse(row_values: dict[int, Any], max_col: int) -> list[Any]:
 def _prepare_typed_value(record: dict[str, Any], mapped: str, metadata: dict[str, Any], default_timezone: str) -> Any:
     value = record.get(mapped)
     field_metadata = (metadata.get("fields") or {}).get(mapped)
-    if field_metadata and field_metadata.get("type") in ("date", "datetime") and value not in (None, ""):
-        tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
-        tz = record.get(tz_key) if tz_key else None
-        return apply_timezone(value, tz, default_timezone)
+    if field_metadata and value not in (None, ""):
+        typ = field_metadata.get("type")
+        if typ in ("date", "datetime"):
+            if field_metadata.get("pattern"):
+                # Dev pattern wins (Fase 3a): the serial bakes the wall-clock
+                # of the DECLARED zone resolution — never the ambient toggle.
+                # Byte-mirror of the reference: components re-anchored as a
+                # naive datetime (openpyxl rejects tz-aware), exactly the
+                # parse_civil_date wall-anchor doctrine.
+                from .export_ldml import cached_parse_ldml, resolve_wall_components
+
+                wall = resolve_wall_components(
+                    value,
+                    cached_parse_ldml(field_metadata["pattern"], mapped),
+                    record,
+                    field_metadata.get("timezoneField") or field_metadata.get("timezone_field"),
+                    default_timezone,
+                )
+                if wall:
+                    return datetime(
+                        wall["year"], wall["month"], wall["day"],
+                        wall["hour"], wall["minute"], wall["second"],
+                    )
+                return value
+            tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
+            tz = record.get(tz_key) if tz_key else None
+            return apply_timezone(value, tz, default_timezone)
+        if typ == "dateonly":
+            # Civil calendar date — face-value midnight-UTC; apply_timezone
+            # NEVER runs: the day is the value, not an instant.
+            return parse_civil_date(value)
     return value
 
 
 async def export_csv(template_path: str, output_stream: Any, config: dict[str, Any]) -> None:
+    """csv export — byte-mirror of the reference canonical contract
+    (user-ratified design 2026-12-17): csv is a DATA surface. The dialect is
+    owned by the stdlib csv writer (RFC 4180 minimal quoting, CRLF record
+    terminators — stdlib quotes bare-LF fields exactly like the reference
+    engine's additive quoted_match) with the UTF-8 BOM emitted once at stream
+    start. Type serialization is upstream per-cell through serialize_csv_value
+    over the RAW record: apply_timezone never runs in the csv path — the
+    instant is the value, wall-clock conversion is xlsx/html rendering."""
     translations = {**load_translations(config["locale"]), **config.get("translations", {})}
     workbook, _sheet, data_start_row, static_rows, col_mapping, max_col = _scan_xlsx_template(
         template_path, config.get("field_mapping", {}), translations
     )
     workbook.close()
+
+    output_stream.write("\ufeff")
+    writer = _csv_module.writer(output_stream, lineterminator="\r\n", quoting=_csv_module.QUOTE_MINIMAL)
+
     for row_no in range(1, data_start_row):
-        output_stream.write(convert_to_csv_row(_values_from_sparse(static_rows.get(row_no, {}), max_col)))
+        static_values = _values_from_sparse(static_rows.get(row_no, {}), max_col)
+        writer.writerow([
+            "" if v is None else (canonical_js_number(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else str(v))
+            for v in static_values
+        ])
+
+    fields_meta = (config.get("metadata", {}) or {}).get("fields") or {}
+    default_timezone = config.get("default_timezone", "UTC")
     async for record in _aiter_data(config["data"]):
-        row_data: list[Any] = []
-        for col_number in sorted(col_mapping):
+        # sparse-position construction mirroring the reference: holes in the
+        # template column positions render as empty cells, never collapsing
+        # the column alignment.
+        sparse: dict[int, str] = {}
+        for col_number in col_mapping:
             mapped = resolve_field_name(col_mapping[col_number], config.get("field_mapping", {}))
-            value = _prepare_typed_value(record, mapped, config.get("metadata", {}), config.get("default_timezone", "Europe/Rome"))
-            row_data.append(value if value is not None else "")
-        output_stream.write(convert_to_csv_row(row_data))
+            meta = fields_meta.get(mapped) or {}
+            # Dev pattern override context (Fase 3a) — byte-mirror of the
+            # reference buildCsvDataRow hints: the RAW record flows in so
+            # per-row zone resolution reads the row's own siblings.
+            sparse[col_number] = serialize_csv_value(
+                record.get(mapped),
+                meta.get("type"),
+                pattern=meta.get("pattern"),
+                locale=config["locale"],
+                record=record,
+                timezone_field=meta.get("timezoneField") or meta.get("timezone_field"),
+                currency_field=meta.get("currencyField") or meta.get("currency_field"),
+                default_timezone=default_timezone,
+            )
+        row_data = [sparse.get(c, "") for c in range(1, max_col + 1)]
+        writer.writerow(row_data)
     output_stream.end()
 
 
@@ -203,13 +284,74 @@ async def export_html(template_path: str, output_stream: Any, config: dict[str, 
                 typ = field_metadata.get("type")
                 tz_key = field_metadata.get("timezoneField") or field_metadata.get("timezone_field")
                 tz = record.get(tz_key) if tz_key else None
-                if typ == "date":
+                # Dev pattern override (Fase 3a) — wins over every default
+                # rendering: byte-exact LDML output in the request culture,
+                # zone conversion only where the pattern declares it.
+                # Byte-mirror of the reference if/else structure: empty/null
+                # values fall through to the type branches (they render "").
+                if field_metadata.get("pattern") and value not in (None, ""):
+                    from .export_numeric import (
+                        cached_parse_numeric,
+                        classify_export_pattern,
+                        render_numeric_value,
+                        resolve_numeric_culture_key,
+                    )
+
+                    if classify_export_pattern(field_metadata["pattern"]) == "numeric":
+                        # Dev numeric pattern wins (Fase 3b) — html is the human
+                        # surface: naked renders in the REQUEST culture, :{raw}
+                        # pins invariant even here. ¤ resolves per-row from the
+                        # row's own currency data. Byte-mirror of the reference.
+                        if isinstance(value, (int, float)) and not isinstance(value, bool):
+                            parsed_num = cached_parse_numeric(field_metadata["pattern"], mapped)
+                            currency_key = field_metadata.get("currencyField") or field_metadata.get("currency_field")
+                            value = render_numeric_value(parsed_num, value, {
+                                "cultureKey": resolve_numeric_culture_key(parsed_num, "html", config["locale"]),
+                                "currencyCode": record.get(currency_key) if currency_key else None,
+                            })
+                    else:
+                        from .export_ldml import (
+                            cached_parse_ldml,
+                            format_pattern_civil_value,
+                            format_pattern_value,
+                        )
+
+                        parsed = cached_parse_ldml(field_metadata["pattern"], mapped)
+                        if typ == "dateonly":
+                            rendered = format_pattern_civil_value(value, parsed, config["locale"])
+                        else:
+                            rendered = format_pattern_value(
+                                value, parsed, config["locale"], record, tz_key, default_timezone
+                            )
+                        if rendered is not None:
+                            value = rendered
+                elif typ == "date":
                     value = format_html_date(value, config["locale"], tz, default_timezone, False)
                 elif typ == "datetime":
                     value = format_html_date(value, config["locale"], tz, default_timezone, True)
+                elif typ == "dateonly":
+                    # Civil date in fixed UTC — the locale rendering can never
+                    # shift the day across a zone boundary.
+                    if value not in (None, ""):
+                        value = format_html_date(value, config["locale"], "UTC", "UTC", False)
+                elif typ == "boolean":
+                    # Canonical lowercase true/false — ratified F1-a, never
+                    # localized. Explicit form: python str(bool) would diverge.
+                    if value is not None:
+                        value = "true" if value in (True, "true") else "false"
                 elif typ == "number":
-                    precision = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else 2
-                    value = format_html_number(value, config["locale"], precision)
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_number(value, config["locale"], display_decimal_cap(scale))
+                elif typ == "currency":
+                    currency_code = record.get(field_metadata.get("currencyField") or field_metadata.get("currency_field")) or "EUR"
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_currency(
+                        value, config["locale"], currency_code,
+                        currency_decimal_width(currency_code, scale),
+                    )
+                elif typ == "percentage":
+                    scale = field_metadata.get("precision") if isinstance(field_metadata.get("precision"), int) else None
+                    value = format_html_percentage(value, config["locale"], display_decimal_cap(scale))
             formatted[mapped] = value
         records.append(formatted)
     html = render_handlebars_subset(processed, {"data": records, **translations}, records)
@@ -288,14 +430,72 @@ async def export_xlsx(template_path: str, output_stream: Any, config: dict[str, 
             row_data.append(value if value is not None else "")
 
         target_row = data_start_row if first_record else row_count + 1
+        fields_meta = (config.get("metadata", {}) or {}).get("fields") or {}
         for idx, value in enumerate(row_data, start=1):
             cell = sheet.cell(row=target_row, column=idx)
             cell.value = value
             cell.number_format = "General"
-            if isinstance(value, datetime):
-                # ExcelJS assigns this built-in date format when a Date value
-                # has no explicit numFmt; openpyxl's default differs, so the
-                # conformance adapter sets the observable format explicitly.
+            col_key = sorted_cols[idx - 1]
+            mapped = resolve_field_name(col_mapping[col_key], config.get("field_mapping", {}))
+            cell_meta = fields_meta.get(mapped) or {}
+            typ = cell_meta.get("type")
+            scale = cell_meta.get("precision") if isinstance(cell_meta.get("precision"), int) else None
+            if typ in ("date", "dateonly"):
+                # Dev pattern wins (Fase 3a): LDML converts to numFmt with
+                # culture pinning — byte-mirror of the reference branches.
+                if cell_meta.get("pattern"):
+                    from .export_ldml import cached_parse_ldml, ldml_to_excel_numfmt
+
+                    cell.number_format = ldml_to_excel_numfmt(
+                        cached_parse_ldml(cell_meta["pattern"], mapped), config["locale"]
+                    )
+                else:
+                    cell.number_format = get_excel_date_pattern(config["locale"])
+            elif typ == "datetime":
+                if cell_meta.get("pattern"):
+                    from .export_ldml import cached_parse_ldml, ldml_to_excel_numfmt
+
+                    cell.number_format = ldml_to_excel_numfmt(
+                        cached_parse_ldml(cell_meta["pattern"], mapped), config["locale"]
+                    )
+                else:
+                    cell.number_format = get_excel_datetime_pattern(config["locale"])
+            elif typ == "number":
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), None
+                    )
+                else:
+                    cell.number_format = get_excel_number_pattern(display_decimal_cap(scale))
+            elif typ == "currency":
+                currency_code = record.get(cell_meta.get("currencyField") or cell_meta.get("currency_field")) or "EUR"
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), currency_code
+                    )
+                else:
+                    cell.number_format = get_excel_currency_pattern(
+                        config["locale"], currency_code, currency_decimal_width(currency_code, scale)
+                    )
+            elif typ == "percentage":
+                if cell_meta.get("pattern"):
+                    from .export_numeric import cached_parse_numeric, numeric_to_excel_numfmt, resolve_numeric_culture_key
+
+                    parsed_num = cached_parse_numeric(cell_meta["pattern"], mapped)
+                    cell.number_format = numeric_to_excel_numfmt(
+                        parsed_num, resolve_numeric_culture_key(parsed_num, "xlsx", config["locale"]), None
+                    )
+                else:
+                    cell.number_format = get_excel_percentage_pattern(display_decimal_cap(scale))
+            elif isinstance(value, datetime):
+                # untyped datetime fallback — observably the reference
+                # default when no metadata drives the format.
                 cell.number_format = "mm-dd-yy"
         if first_record:
             first_record = False
