@@ -139,6 +139,34 @@ async def create_microservice(
 
     nc = await nats.connect(nats_url)
 
+    # 7b. vault rotation hints — metadata-only broadcast on the dedicated
+    # subject: the correct consumer reaction is a direct-DAL re-read, never a
+    # secret.get fetch. Unqueued broadcast: every instance must refresh its
+    # key window. Hint loss is irrelevant by construction — the provider's
+    # reactive debounced self-heal re-reads on the first message that meets
+    # a generation it does not know. (Reference: create-microservice.ts
+    # VAULT_SUBJECTS.ROTATED subscription — contract subject secret_vault.rotated.)
+    from .service_registrar import decode_inbound_message
+
+    async def _on_vault_rotated(msg: Any) -> None:
+        if provider is None:
+            return
+        try:
+            hint = decode_inbound_message(provider, msg.data)
+        except Exception:
+            # malformed or unauthenticated traffic is a no-op, never a trigger
+            return
+        if not isinstance(hint, dict):
+            return
+        if hint.get("scope") == "global" and hint.get("name") == "service_message_key_material":
+            try:
+                await provider.refresh()
+            except Exception:
+                pass
+
+    await nc.subscribe("secret_vault.rotated", cb=_on_vault_rotated)
+    await nc.flush()
+
     # 8. shared config — best effort.
     try:
         shared = await fetch_shared_config(nc, provider)
