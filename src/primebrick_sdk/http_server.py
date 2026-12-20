@@ -35,6 +35,7 @@ except ImportError:  # sibling-core resolution seam — same pattern as nats_eve
 
 from .http_signing import is_sensitive_internal_header, verify_internal_request
 from .nonce_cache import is_nonce_replay
+from .instance_identity import get_instance_id
 
 SIGNING_HEADER_SERVICE = "x-pb-service"
 # Same constant as the reference http-signing chain — replay protection
@@ -208,12 +209,19 @@ async def create_http_server(
             if health_check is not None:
                 payload = await health_check.to_response(service_name, service_version, service_url)
                 res.write_head(200 if payload["ok"] else 503, {"Content-Type": "application/json"})
-                res.end(ext_json_dumps(payload))
+                res.end(ext_json_dumps({**payload, "instance_id": get_instance_id()}))
             else:
                 res.write_head(200, {"Content-Type": "application/json"})
                 res.end(
                     ext_json_dumps(
-                        {"ok": True, "service": service_name, "version": service_version, "url": service_url, "checks": {}}
+                        {
+                            "ok": True,
+                            "service": service_name,
+                            "version": service_version,
+                            "url": service_url,
+                            "instance_id": get_instance_id(),
+                            "checks": {},
+                        }
                     )
                 )
             return

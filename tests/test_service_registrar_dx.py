@@ -101,7 +101,7 @@ class TestPayloadShape(unittest.TestCase):
         self.assertEqual(
             list(payload.keys()),
             [
-                "code", "base_url", "endpoints", "part_of", "service_version", "name",
+                "code", "base_url", "instance_id", "endpoints", "part_of", "service_version", "name",
                 "description", "author", "github_repo_url", "is_behind_scaler", "icon", "icon_type",
                 "http_healthy", "nats_connected", "checks", "pkg_name", "schemas", "licensing",
             ],
@@ -123,7 +123,7 @@ class TestPayloadShape(unittest.TestCase):
         self.assertEqual(
             list(payload.keys()),
             [
-                "code", "base_url", "service_version", "name", "description", "is_behind_scaler",
+                "code", "base_url", "instance_id", "service_version", "name", "description", "is_behind_scaler",
                 "http_healthy", "nats_connected", "checks", "pkg_name",
             ],
         )
