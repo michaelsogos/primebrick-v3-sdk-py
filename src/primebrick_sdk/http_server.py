@@ -9,11 +9,12 @@ The wire behavior IS the contract measured by golden/http-server-boot:
 - unmatched routes answer the exact RFC-7807 404
 - handler crashes map to typed RFC-7807 errors (internal_code passthrough)
 
-Scope honesty — the POSITIVE signature verification path (proof-of-possession
-of vault-derived keys) is the internal-trust seam, not this unit: any signed
-request currently fails verification as invalid, which is exactly correct for
-the measured negative paths and honestly incomplete for the positive one
-until that seam lands.
+Positive proof-of-possession verification landed in W4 (http_signing.py +
+nonce_cache.py): signed traffic is verified against vault-derived keys with
+the contractual ordering taxonomy, cleartext sensitive headers are stripped
+as injection attempts, and the unsealed identity is merged back lowercase —
+exactly the reference edge semantics. The transport buffers the request body
+by construction, so the reference's buffer-once/re-arm dance is free here.
 
 stdlib-first: asyncio streams, no framework, no dependencies.
 """
@@ -31,6 +32,9 @@ try:
 except ImportError:  # sibling-core resolution seam — same pattern as nats_events
     sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-core-py" / "src"))
     from primebrick_core.ext_json import dumps as ext_json_dumps
+
+from .http_signing import is_sensitive_internal_header, verify_internal_request
+from .nonce_cache import is_nonce_replay
 
 SIGNING_HEADER_SERVICE = "x-pb-service"
 # Same constant as the reference http-signing chain — replay protection
@@ -231,33 +235,39 @@ async def create_http_server(
                     )
                     return
             else:
-                # Verification ORDER mirrors the reference chain: timestamp
-                # freshness is checked before the signature itself — a stale
-                # or unparseable timestamp is AUTH_SIGNATURE_STALE regardless
-                # of signature validity (30s skew window, same constant).
-                # Positive proof-of-possession verification is the
-                # internal-trust seam — until it lands, a fresh-but-present
-                # signature still cannot verify: AUTH_SIGNATURE_INVALID.
-                ts_raw = req.headers.get("x-pb-timestamp")
-                stale = True
-                if ts_raw is not None:
-                    try:
-                        ts = float(ts_raw)
-                        import time
-
-                        stale = abs(time.time() * 1000 - ts) > SIGNATURE_SKEW_MS
-                    except (TypeError, ValueError):
-                        stale = True
-                send_rfc_error(
-                    res,
-                    401,
-                    "Unauthorized",
-                    "Internal request signature verification failed",
-                    internal_code="AUTH_SIGNATURE_STALE" if stale else "AUTH_SIGNATURE_INVALID",
-                    instance=req.path,
-                    severity="HIGH",
-                )
-                return
+                # Signed traffic — real proof-of-possession verification (W4:
+                # the internal-trust seam landed; the ordering taxonomy is the
+                # http-provenance contract). Failure codes pass through from
+                # the verifier exactly like the reference gate.
+                try:
+                    verified = await verify_internal_request(
+                        method=req.method,
+                        path=req.target,
+                        body=req.body if len(req.body) > 0 else None,
+                        get_header=lambda n: req.headers.get(n),
+                        is_nonce_replay=is_nonce_replay,
+                    )
+                except Exception as err:
+                    send_rfc_error(
+                        res,
+                        401,
+                        "Unauthorized",
+                        "Internal request signature verification failed",
+                        internal_code=getattr(err, "internal_code", None) or "AUTH_SIGNATURE_INVALID",
+                        instance=req.path,
+                        severity="HIGH",
+                    )
+                    return
+                # Strip ANY cleartext sensitive headers — never legitimate on
+                # internal hops (the publisher seals them), so their presence is
+                # an injection attempt riding alongside a valid signature. Then
+                # the unsealed identity re-enters the header surface, lowercase —
+                # downstream sees identity exactly as if it had arrived cleartext.
+                for name in list(req.headers.keys()):
+                    if is_sensitive_internal_header(name):
+                        del req.headers[name]
+                for name, value in verified["sensitive_headers"].items():
+                    req.headers[name.lower()] = value
 
         if route_handler is not None:
             handled = await route_handler(req, res)

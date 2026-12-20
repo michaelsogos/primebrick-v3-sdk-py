@@ -19,7 +19,7 @@ from .env_validator import require_env
 from .graceful_shutdown import GracefulShutdown
 from .http_server import HealthCheck, create_http_server
 from .logger import logger
-from .message_key_provider import MessageKeyProvider
+from .message_key_provider import MessageKeyProvider, set_message_key_provider
 from .nav_derivation import derive_entity_nav
 from .rpc_router import compose_route_handlers
 from .secret_vault import SecretVaultReader
@@ -126,15 +126,16 @@ async def create_microservice(
 
     # 6. vault boot refresh — tolerant by construction: key material absence
     # must not wall the boot; sealing fails closed at first traffic instead.
-    provider = None
+    # The process-level singleton is set UNCONDITIONALLY exactly like the
+    # reference — the reactive debounced self-heal closes the gap on first
+    # traffic through the one shared injection point.
+    reader = SecretVaultReader(dal_pool(), "system")
+    provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
     try:
-        reader = SecretVaultReader(dal_pool(), "system")
-        provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
         await provider.refresh()
     except Exception:
-        provider = None
-    if provider is None:
         logger.warn("fabric message-key material not readable yet — reactive self-heal will retry on first traffic", {"tags": ["core"]})
+    set_message_key_provider(provider)
 
     # 7. NATS connect.
     import nats
