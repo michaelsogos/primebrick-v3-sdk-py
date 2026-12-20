@@ -6,6 +6,7 @@ colors honoring NO_COLOR/FORCE_COLOR, level filtering, stderr routing for
 warn/error, tags in amber, inspect-compatible multiline meta.
 """
 import os
+import re
 import sys
 from datetime import datetime, timezone
 
@@ -137,9 +138,17 @@ def _is_identifier(key: str) -> bool:
 
 
 def _js_string(value: str) -> str:
-    """Single-quoted JS literal; backslash-escapes internal quotes/backslashes."""
-    escaped = value.replace("\\", "\\\\").replace("'", "\'")
-    escaped = escaped.replace("\n", "\n").replace("\r", "\r").replace("\t", "\t")
+    """Single-quoted JS literal; backslash-escapes internal quotes/backslashes.
+    Control bytes never reach the stream raw — same escaping as the TS sdk
+    deterministic formatter (logger.ts inspectStringLiteral), the two are one
+    contract in two languages."""
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    escaped = escaped.replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    escaped = re.sub(
+        "[\x00-\x08\x0b\x0c\x0e-\x1f]",
+        lambda m: "\\u" + format(ord(m.group(0)), "04x"),
+        escaped,
+    )
     return f"'{escaped}'"
 
 
