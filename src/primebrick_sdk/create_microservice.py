@@ -19,7 +19,8 @@ from .env_validator import require_env
 from .graceful_shutdown import GracefulShutdown
 from .http_server import HealthCheck, create_http_server
 from .logger import logger
-from .message_key_provider import MessageKeyProvider
+from .message_key_provider import MessageKeyProvider, set_message_key_provider
+from .nav_derivation import derive_entity_nav
 from .rpc_router import compose_route_handlers
 from .secret_vault import SecretVaultReader
 from .service_registrar import ServiceRegistrar
@@ -65,6 +66,7 @@ async def create_microservice(
     route_handler: Any,
     internal_provenance: str,
     endpoints: dict[str, str],
+    nav: dict[str, Any] | None = None,
     db_patches: dict[str, Any] | None = None,
     db_banner: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
@@ -124,20 +126,49 @@ async def create_microservice(
 
     # 6. vault boot refresh — tolerant by construction: key material absence
     # must not wall the boot; sealing fails closed at first traffic instead.
-    provider = None
+    # The process-level singleton is set UNCONDITIONALLY exactly like the
+    # reference — the reactive debounced self-heal closes the gap on first
+    # traffic through the one shared injection point.
+    reader = SecretVaultReader(dal_pool(), "system")
+    provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
     try:
-        reader = SecretVaultReader(dal_pool(), "system")
-        provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
         await provider.refresh()
     except Exception:
-        provider = None
-    if provider is None:
         logger.warn("fabric message-key material not readable yet — reactive self-heal will retry on first traffic", {"tags": ["core"]})
+    set_message_key_provider(provider)
 
     # 7. NATS connect.
     import nats
 
     nc = await nats.connect(nats_url)
+
+    # 7b. vault rotation hints — metadata-only broadcast on the dedicated
+    # subject: the correct consumer reaction is a direct-DAL re-read, never a
+    # secret.get fetch. Unqueued broadcast: every instance must refresh its
+    # key window. Hint loss is irrelevant by construction — the provider's
+    # reactive debounced self-heal re-reads on the first message that meets
+    # a generation it does not know. (Reference: create-microservice.ts
+    # VAULT_SUBJECTS.ROTATED subscription — contract subject secret_vault.rotated.)
+    from .service_registrar import decode_inbound_message
+
+    async def _on_vault_rotated(msg: Any) -> None:
+        if provider is None:
+            return
+        try:
+            hint = decode_inbound_message(provider, msg.data)
+        except Exception:
+            # malformed or unauthenticated traffic is a no-op, never a trigger
+            return
+        if not isinstance(hint, dict):
+            return
+        if hint.get("scope") == "global" and hint.get("name") == "service_message_key_material":
+            # bare-await — reference fidelity (create-microservice.ts): a failed
+            # refresh surfaces in the subscription callback exactly like the TS
+            # counterpart; the reactive self-heal remains the safety net either way.
+            await provider.refresh()
+
+    await nc.subscribe("secret_vault.rotated", cb=_on_vault_rotated)
+    await nc.flush()
 
     # 8. shared config — best effort.
     try:
@@ -232,6 +263,19 @@ async def create_microservice(
     entities = sorted(d.get("entity_name") or d.get("entityName") for d in entity_decls)
     event_emits = [{"subject": f"events.{schema}.{e}.>"} for e in entities]
     registrar_endpoints: dict[str, Any] = {"health": "/health", **endpoints}
+    # Entity-nav derivation — the SAME entity decls that built the routes
+    # derive the module's navigation leaves (mirror of the TS wiring at
+    # create-microservice.ts: relation facets never leaf, dict under
+    # settings/enumerators, standard list+create from declared permissions,
+    # nav:false opt-out; authored leaves merge cosmetics only). The TS
+    # builtin-nav merge is vacuous in python by construction — dal-py carries
+    # no builtin entities, so the suppression set is empty and the merge is a
+    # documented passthrough, never a mock. The verbatim derived object rides
+    # endpoints.nav exactly like the reference — the BE merges it into module
+    # meta and the routes census at enrollment.
+    derived_nav = derive_entity_nav(entity_decls, nav, {"module_code": service_name, "suppress_entities": set()})
+    if derived_nav:
+        registrar_endpoints["nav"] = derived_nav
     if entities:
         registrar_endpoints["entities"] = entities
     registrar_endpoints["events"] = {"emits": event_emits}
@@ -250,6 +294,12 @@ async def create_microservice(
             "icon_type": icon_type,
             "gateway_url": be_base_url,
             "endpoints": registrar_endpoints,
+            # owned schemas ride the register frame exactly like the TS
+            # reference (`schemas: this.config.schemas ?? []`) — the BE
+            # translations gateway discovers `<code>.translations` only for
+            # services whose registry row declares them; dropping them here
+            # made the brick's labels undiscoverable (404 Unknown module).
+            "schemas": list(schemas),
         },
         registrar_health,
         pkg_name=f"primebrick-{service_name}",

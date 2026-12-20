@@ -19,6 +19,7 @@ from primebrick_core.ext_json import loads as ext_json_loads
 from primebrick_core.fabric_crypto import open_envelope
 
 from .nats_events import MessageKeyProvider, seal_message
+from .instance_identity import get_instance_id
 
 SERVICE_SUBJECTS = {
     "REGISTER": "service.register",
@@ -180,6 +181,7 @@ class ServiceRegistrar:
         payload: dict[str, Any] = {
             "code": cfg.get("service_code") or cfg.get("code"),
             "base_url": cfg.get("base_url"),
+            "instance_id": get_instance_id(),
         }
         for key in (
             "service_version",
@@ -205,6 +207,7 @@ class ServiceRegistrar:
         payload: dict[str, Any] = {
             "code": cfg.get("service_code") or cfg.get("code"),
             "base_url": cfg.get("base_url"),
+            "instance_id": get_instance_id(),
             "endpoints": cfg.get("endpoints") or {},
             "part_of": cfg.get("part_of"),
         }

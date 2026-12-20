@@ -125,16 +125,35 @@ def _send_router_rfc_error(
 
 def compile_path(path: str) -> tuple[re.Pattern, list[str]]:
     """Compile `/api/v1/things/:uuid/probe` into a regex plus the ordered
-    param names — positional extraction, exactly the reference semantics."""
+    param names — positional extraction, exactly the reference semantics.
+    Trailing wildcard `:name*` captures zero or more remaining segments
+    (optional) and is only legal as the last segment — the reference throws
+    byte-exact otherwise."""
     param_names: list[str] = []
+    segs = path.split("/")
+    suffix = ""
+    wildcard_name: str | None = None
+    last = segs[-1]
+    if last.startswith(":") and last.endswith("*"):
+        if any(segment.endswith("*") for segment in segs[:-1]):
+            raise Error(f'compilePath: wildcard ":param*" is only allowed as the last segment ({path})')
+        wildcard_name = last[1:-1]
+        segs.pop()
+        suffix = "(?:/(.*))?"
     parts = []
-    for segment in path.split("/"):
+    for segment in segs:
         if segment.startswith(":"):
             param_names.append(segment[1:])
             parts.append("([^/]+)")
         else:
             parts.append(re.escape(segment))
-    return re.compile("^" + "/".join(parts) + "$"), param_names
+    # The wildcard capture is the LAST group — its name goes after the
+    # positional params so indices line up with the regex groups; when the
+    # optional group does not participate the param is None (reference
+    # undefined) — zero-segment capture.
+    if wildcard_name:
+        param_names.append(wildcard_name)
+    return re.compile("^" + "/".join(parts) + suffix + "$"), param_names
 
 
 class RpcRoute:
