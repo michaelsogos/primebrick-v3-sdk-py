@@ -73,3 +73,17 @@ class MessageKeyProvider:
         if key is None:
             self._refresh_reactive()
         return key
+
+
+_active_message_key_provider: MessageKeyProvider | None = None
+
+
+def set_message_key_provider(provider: "MessageKeyProvider | None") -> None:
+    """Process-level accessor — the ONE injection point the boot wiring and
+    the harness share (mirror of the TypeScript reference singleton)."""
+    global _active_message_key_provider
+    _active_message_key_provider = provider
+
+
+def get_message_key_provider() -> "MessageKeyProvider | None":
+    return _active_message_key_provider
