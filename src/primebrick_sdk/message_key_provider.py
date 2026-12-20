@@ -43,20 +43,19 @@ class MessageKeyProvider:
 
     async def refresh(self) -> None:
         material = await self._reader()
-        self._keys.clear()
-        self._current_generation = None
         if not material:
             return
+        next_keys: dict[int, bytes] = {}
         for gen, part_b in (material.get("generations") or {}).items():
             try:
                 g = int(gen)
             except (TypeError, ValueError):
                 continue
             if part_b:
-                self._keys[g] = derive_message_key(self._part_a, part_b, g)
+                next_keys[g] = derive_message_key(self._part_a, part_b, g)
+        self._keys = next_keys
         generation = material.get("generation")
-        if generation in self._keys:
-            self._current_generation = generation
+        self._current_generation = generation if generation in next_keys else None
 
     def ready(self) -> bool:
         return self._current_generation is not None
