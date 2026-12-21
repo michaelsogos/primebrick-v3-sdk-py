@@ -164,8 +164,6 @@ class ServiceRegistrar:
             **config,
         }
         self._heartbeat_task: asyncio.Task[None] | None = None
-        self._gateway_watch_started = False
-        self._gateway_watch_subscription: Any | None = None
         self._reregister_in_progress = False
 
     def _connected(self) -> bool:
@@ -239,42 +237,6 @@ class ServiceRegistrar:
             payload["licensing"] = cfg.get("licensing")
         return payload
 
-    async def _on_gateway_online(self, msg: Any) -> None:
-        """Handle the BE restart beacon. The frame must open through the fabric
-        envelope; malformed or unauthenticated traffic is a no-op, never a
-        trigger. Re-registration is serialized: a second beacon while one is in
-        flight does not start a parallel register loop."""
-        try:
-            decode_inbound_message(self._key_provider, msg.data)
-        except Exception as exc:
-            logger.error(f"service.gateway_online frame rejected: {exc}")
-            return
-        if self._reregister_in_progress:
-            return
-        self._reregister_in_progress = True
-        try:
-            logger.info("API gateway announced restart — re-registering")
-            await self.register()
-        except Exception as exc:
-            logger.error(f"gateway-online re-registration failed: {exc}")
-        finally:
-            self._reregister_in_progress = False
-
-    async def _watch_gateway_restarts(self) -> None:
-        """Subscribe once to the platform restart broadcast. Lifecycle events are
-        unqueued broadcast: every service instance must receive them."""
-        if self._gateway_watch_started:
-            return
-        self._gateway_watch_started = True
-        try:
-            self._gateway_watch_subscription = await self._nc.subscribe(
-                SERVICE_SUBJECTS["GATEWAY_ONLINE"], cb=self._on_gateway_online
-            )
-            await self._nc.flush()
-        except Exception:
-            self._gateway_watch_started = False
-            raise
-
     async def register(self) -> None:
         """Register through service.register request/reply, retrying forever
         until the BE acknowledges. A service that never registers does not exist
@@ -285,10 +247,6 @@ class ServiceRegistrar:
         while True:
             outcome = await self._attempt_register(payload)
             if outcome[0]:
-                # Registration is not complete until the restart watcher is
-                # attached: a later gateway_online beacon must never race the
-                # still-unsubscribed service.
-                await self._watch_gateway_restarts()
                 return
             kind, error = outcome[1], outcome[2]
             if kind == "rejected":
