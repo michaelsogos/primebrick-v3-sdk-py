@@ -210,92 +210,10 @@ class TestHealthAndRetry(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(c[0] == SERVICE_SUBJECTS["REGISTER"] for c in calls))
         self.assertTrue(all(c[2] == service_registrar.REGISTER_REQUEST_TIMEOUT_MS for c in calls))
         self.assertEqual(calls[0][1]["code"], "lifecycle_spec")
+        # R.50 — the beacon is extinct: registration completes with ZERO
+        # gateway_online subscriptions; convergence is repetition-only.
         gateway_subs = [s for s in nc.subscriptions if s["subject"] == SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
-        self.assertEqual(len(gateway_subs), 1)
-        self.assertEqual(gateway_subs[0]["queue"], "")
-
-
-class TestGatewayOnlineWatcher(unittest.IsolatedAsyncioTestCase):
-    async def test_valid_beacon_triggers_one_reregister_after_initial_ack(self):
-        provider = await make_key_provider()
-        nc = ConnectedFakeNats()
-        registrar = make_registrar(nc=nc, key_provider=provider)
-        calls = []
-
-        async def fake_call(nc_arg, key_provider, subject, payload, *, timeout_ms, headers=None):
-            calls.append(payload)
-            return {"registered": True}
-
-        with patch.object(service_registrar, "call_nats", new=fake_call):
-            await registrar.register()
-            self.assertEqual(len(calls), 1)
-            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
-            msg = SimpleNamespace(data=encode_outbound_message(provider, {"at": "2026-01-02T03:04:05.000Z"}))
-            await cb(msg)
-
-        self.assertEqual(len(calls), 2)
-        self.assertEqual(calls[0], calls[1])
-
-    async def test_subscription_is_started_once_across_repeated_registers(self):
-        nc = ConnectedFakeNats()
-        registrar = make_registrar(nc=nc)
-
-        async def fake_call(*args, **kwargs):
-            return {"registered": True}
-
-        with patch.object(service_registrar, "call_nats", new=fake_call):
-            await registrar.register()
-            await registrar.register()
-
-        gateway_subs = [s for s in nc.subscriptions if s["subject"] == SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
-        self.assertEqual(len(gateway_subs), 1)
-
-    async def test_malformed_beacon_is_rejected_without_reregister(self):
-        provider = await make_key_provider()
-        nc = ConnectedFakeNats()
-        registrar = make_registrar(nc=nc, key_provider=provider)
-        calls = []
-
-        async def fake_call(*args, **kwargs):
-            calls.append(True)
-            return {"registered": True}
-
-        with patch.object(service_registrar, "call_nats", new=fake_call):
-            await registrar.register()
-            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
-            await cb(SimpleNamespace(data=b"not-a-sealed-extjson-frame"))
-
-        self.assertEqual(len(calls), 1)
-
-    async def test_beacon_during_inflight_reregister_does_not_parallelize(self):
-        provider = await make_key_provider()
-        nc = ConnectedFakeNats()
-        registrar = make_registrar(nc=nc, key_provider=provider)
-        calls = []
-        release = None
-
-        async def fake_call(*args, **kwargs):
-            calls.append(True)
-            if len(calls) == 2:
-                nonlocal release
-                release = asyncio.Event()
-                await release.wait()
-            return {"registered": True}
-
-        import asyncio
-        with patch.object(service_registrar, "call_nats", new=fake_call):
-            await registrar.register()
-            cb = nc.callbacks[SERVICE_SUBJECTS["GATEWAY_ONLINE"]]
-            msg = SimpleNamespace(data=encode_outbound_message(provider, {"at": "2026-01-02T03:04:05.000Z"}))
-            first = asyncio.create_task(cb(msg))
-            while release is None:
-                await asyncio.sleep(0)
-            await cb(msg)
-            self.assertEqual(len(calls), 2)
-            release.set()
-            await first
-
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(gateway_subs), 0)
 
 
 class RequestReplyFakeNats:
