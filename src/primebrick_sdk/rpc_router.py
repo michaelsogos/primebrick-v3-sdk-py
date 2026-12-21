@@ -21,7 +21,7 @@ routes plus the construction-time declaration validation.
 from __future__ import annotations
 
 import re
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Literal, Mapping
 
 try:
     from primebrick_core.ext_json import dumps as ext_json_dumps, loads as ext_json_loads
@@ -65,6 +65,21 @@ class OAuthError(Exception):
         self.name = "OAuthError"
         self.oauth_error = oauth_error
         self.status = status
+
+
+# Closed wire vocabularies (W-TYPES.1) — static enforcement through Literal,
+# runtime enforcement at construction (python constructors validate what TS
+# can only promise at compile time).
+RPC_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD")
+RPC_AUTH_KINDS = ("user", "api_key", "public")
+RPC_RBAC_MODES = ("any", "all")
+RPC_BODY_FORMATS = ("form", "binary")
+RPC_STREAMING_KINDS = ("sse",)
+
+RpcMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]
+RpcAuthKind = Literal["user", "api_key", "public"]
+RpcRbacMode = Literal["any", "all"]
+RpcBodyFormat = Literal["form", "binary"]
 
 
 def to_validation_error(exc: BaseException) -> ValidationError:
@@ -159,22 +174,32 @@ def compile_path(path: str) -> tuple[re.Pattern, list[str]]:
 class RpcRoute:
     def __init__(
         self,
-        method: str,
+        method: RpcMethod,
         path: str,
         handler: Callable[[dict], Awaitable[Any]],
         *,
-        auth: str = "user",
+        auth: RpcAuthKind = "user",
         permissions: list[str] | None = None,
-        rbac_mode: str = "any",
+        rbac_mode: RpcRbacMode = "any",
         body: Callable[[Any], Any] | None = None,
         raw_body: bool = False,
         traffic: dict | None = None,
         mfa: dict | None = None,
         streaming: str | None = None,
-        body_format: str | None = None,
+        body_format: RpcBodyFormat | None = None,
         entity_op: dict | None = None,
         openapi: dict | None = None,
     ) -> None:
+        if method not in RPC_METHODS:
+            raise Error(f'RpcRoute method "{method}" is not in the closed vocabulary: {"|".join(RPC_METHODS)}')
+        if auth not in RPC_AUTH_KINDS:
+            raise Error(f'RpcRoute auth "{auth}" is not in the closed vocabulary: {"|".join(RPC_AUTH_KINDS)}')
+        if rbac_mode not in RPC_RBAC_MODES:
+            raise Error(f'RpcRoute rbac_mode "{rbac_mode}" is not any|all')
+        if streaming is not None and streaming not in RPC_STREAMING_KINDS:
+            raise Error(f'RpcRoute streaming "{streaming}" is not sse')
+        if body_format is not None and body_format not in RPC_BODY_FORMATS:
+            raise Error(f'RpcRoute body_format "{body_format}" is not form|binary')
         self.method = method
         self.path = path
         self.handler = handler

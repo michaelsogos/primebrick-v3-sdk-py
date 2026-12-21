@@ -9,7 +9,7 @@ exists at runtime."""
 from __future__ import annotations
 
 import re
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
 from .rpc_router import Error, RpcRoute, ValidationError, make_rpc_router
 
@@ -40,6 +40,27 @@ STANDARD_OPS = [
     "purge.single", "restore.single", "read.audit", "export", "delete.bulk",
     "restore.bulk", "duplicate.bulk", "update.bulk",
 ]
+
+@runtime_checkable
+class EntityServiceLike(Protocol):
+    """python mirror of the TS `EntityServiceLike` contract (entity-router.ts:71)
+    — the structural shape every entity service implements. Required members
+    mirror the standard entity core (list/get/create/update/delete/restore) —
+    the surface the canonical boilerplate service implements today. Capability
+    planes (purge/duplicate/bulk/stream/audit-actors) stay outside the required
+    protocol in W-TYPES.1: they arrive with the library planes, and the router
+    registers their routes only when the methods exist (derived, never declared).
+    Capability attributes (`auditable`/`clonable`/`table_name`/`dict_facet`/
+    `relation_facet`) are plain optional attributes on the service object —
+    the TS `Derived, never declared` facets."""
+
+    def list(self, query: dict) -> Awaitable[Any]: ...
+    def get(self, uuid: str) -> Awaitable[Any]: ...
+    def create(self, body: dict) -> Awaitable[Any]: ...
+    def update(self, uuid: str, body: dict) -> Awaitable[Any]: ...
+    def delete(self, uuid: str, version: int, reasons: dict | None = None) -> Awaitable[Any]: ...
+    def restore(self, uuid: str, version: int, reasons: dict | None = None) -> Awaitable[Any]: ...
+
 
 SENTINEL_RE = re.compile(r"^_(public|authenticated_user|authenticated_admin)$")
 BRACKET_RE = re.compile(r"^([^\[\]]+)((?:\[[^\[\]]*\])*)$")
@@ -316,7 +337,7 @@ def op_permissions(cfg: dict, action: str) -> list[str] | None:
     if declared is False:
         return None
     if action == "duplicate":
-        if cfg.get("duplicate") is False or cfg["service"].get("clonable") is not True:
+        if cfg.get("duplicate") is False or getattr(cfg["service"], "clonable", None) is not True:
             return None
         return list(declared) if declared is not None else [f"{cfg['entity_name']}.duplicate.bulk"]
     if declared is not None:
@@ -397,10 +418,10 @@ def assemble_meta(cfg: dict, registered: set) -> dict:
     return {
         **meta,
         "display_name": resolve_display_template(meta),
-        "collaboration": {"enabled": service.get("auditable") is True, "expose_editing_value": True},
+        "collaboration": {"enabled": getattr(service, "auditable", None) is True, "expose_editing_value": True},
         "actions": derive_actions(cfg, registered),
-        **({"dict": service["dict_facet"]} if service.get("dict_facet") is not None else {}),
-        **({"relation": service["relation_facet"]} if service.get("relation_facet") is not None else {}),
+        **({"dict": service.dict_facet} if getattr(service, "dict_facet", None) is not None else {}),
+        **({"relation": service.relation_facet} if getattr(service, "relation_facet", None) is not None else {}),
     }
 
 
@@ -433,7 +454,7 @@ def make_entity_router(config: dict) -> Callable:
         if err:
             raise Error(f'entity-router[{entity_name}] custom_op "{c.get("op")}": {err}')
 
-    if service.get("clonable") is not True:
+    if getattr(service, "clonable", None) is not True:
         if config.get("permissions", {}).get("duplicate") or (config.get("schemas") or {}).get("duplicate_body"):
             raise Error(
                 f"entity-router[{entity_name}]: duplicate configured but the service is not clonable — "
@@ -467,7 +488,7 @@ def make_entity_router(config: dict) -> Callable:
         parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
         validator = (config.get("schemas") or {}).get("list_query")
         q = validator(parsed) if validator else parsed
-        return await service["list"](q)
+        return await service.list(q)
 
     push("list", "GET", f"{base}/list", list_handler)
 
@@ -486,7 +507,7 @@ def make_entity_router(config: dict) -> Callable:
             {
                 "entity_name": entity_name,
                 "meta": config["meta"],
-                "stream": lambda qq: service["stream"](qq),
+                "stream": lambda qq: service.stream(qq),
                 "export": config.get("export"),
             },
             q,
@@ -502,14 +523,14 @@ def make_entity_router(config: dict) -> Callable:
         limit_raw = _num_or_none(parsed.get("limit"))
         page = max(1, int(page_raw) if page_raw else 1)
         limit = min(50, max(1, int(limit_raw) if limit_raw else 50))
-        return await service["audit"](uuid, page, limit)
+        return await service.audit(uuid, page, limit)
 
     push("audit", "GET", f"{base}/:uuid/audit", audit_handler)
 
     # audit-actors — capability-derived registration (service exposes it only
     # when audit columns exist), gated on the list permission. MUST precede
     # /:uuid — literal segments before param captures.
-    if config.get("permissions", {}).get("list") and callable(service.get("audit_actors")):
+    if config.get("permissions", {}).get("list") and callable(getattr(service, "audit_actors", None)):
         registered.add("audit_actors")
 
         async def audit_actors_handler(ctx):
@@ -521,7 +542,7 @@ def make_entity_router(config: dict) -> Callable:
                 q["page_size"] = int(size_raw)
             if isinstance(parsed.get("search"), str):
                 q["search"] = parsed["search"]
-            result = await service["audit_actors"](q)
+            result = await service.audit_actors(q)
             return result if result is not None else {"items": [], "page": 1, "page_size": 100, "total": 0}
 
         routes.append(RpcRoute("GET", f"{base}/audit-actors", audit_actors_handler, auth="user", permissions=list(config["permissions"]["list"])))
@@ -532,7 +553,7 @@ def make_entity_router(config: dict) -> Callable:
     if (
         config.get("permissions", {}).get("list")
         and meta_obj
-        and callable(service.get("check_exists"))
+        and callable(getattr(service, "check_exists", None))
         and len(derive_check_exists_groups(meta_obj)) > 0
     ):
         registered.add("check_exists")
@@ -540,13 +561,13 @@ def make_entity_router(config: dict) -> Callable:
         async def check_exists_handler(ctx):
             parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
             filters = validate_check_exists_filters(meta_obj, parsed.get("filters"))
-            exists = await service["check_exists"](filters)
+            exists = await service.check_exists(filters)
             return {"available": not exists}
 
         routes.append(RpcRoute("GET", f"{base}/check-exists", check_exists_handler, auth="user", permissions=list(config["permissions"]["list"])))
 
     async def get_handler(ctx):
-        return await service["get"](require_uuid_param(ctx["params"]["uuid"]))
+        return await service.get(require_uuid_param(ctx["params"]["uuid"]))
 
     push("get", "GET", f"{base}/:uuid", get_handler)
 
@@ -563,14 +584,14 @@ def make_entity_router(config: dict) -> Callable:
     async def create_handler(ctx):
         from primebrick_core.ext_json import dumps
 
-        created = await service["create"](ctx["body"]["entity"])
+        created = await service.create(ctx["body"]["entity"])
         ctx["res"].write_head(201, {"Content-Type": "application/json"})
         ctx["res"].end(dumps(created))
         return None
 
     async def update_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
-        return await service["update"](uuid, ctx["body"]["entity"])
+        return await service.update(uuid, ctx["body"]["entity"])
 
 
     push_with_body("create", "POST", base, create_handler, make_envelope_validator("create_body"))
@@ -581,23 +602,23 @@ def make_entity_router(config: dict) -> Callable:
     # (parseBulkItems / parseBulkUpdate allowlists) is W16b surface — never
     # exercised by the crud-core vectors.
     async def duplicate_handler(ctx):
-        return await service["duplicate"](ctx["body"]["uuids"])
+        return await service.duplicate(ctx["body"]["uuids"])
 
     push_with_body("duplicate", "POST", f"{base}/duplicate", duplicate_handler, default_duplicate_body)
 
     async def bulk_delete_handler(ctx):
-        return await service["bulk_delete"](ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
+        return await service.bulk_delete(ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
 
     push_with_body("bulkDelete", "POST", f"{base}/bulk-delete", bulk_delete_handler, parse_bulk_items)
 
     async def bulk_restore_handler(ctx):
-        return await service["bulk_restore"](ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
+        return await service.bulk_restore(ctx["body"], parse_reasons(_query_pairs(ctx["req"].query)))
 
     push_with_body("bulkRestore", "POST", f"{base}/bulk-restore", bulk_restore_handler, parse_bulk_items)
 
     async def bulk_update_handler(ctx):
         merged = [{**i, **ctx["body"]["set"]} for i in ctx["body"]["items"]]
-        return await service["bulk_update"](merged)
+        return await service.bulk_update(merged)
 
     meta = config.get("meta")
     bulk_set_allowlist = None
@@ -616,19 +637,19 @@ def make_entity_router(config: dict) -> Callable:
 
     async def delete_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
-        return await service["delete"](uuid, require_version(ctx["query"]), parse_reasons(_query_pairs(ctx["req"].query)))
+        return await service.delete(uuid, require_version(ctx["query"]), parse_reasons(_query_pairs(ctx["req"].query)))
 
     push("delete", "DELETE", f"{base}/:uuid", delete_handler)
 
     async def restore_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
-        return await service["restore"](uuid, require_version(ctx["query"]), parse_reasons(_query_pairs(ctx["req"].query)))
+        return await service.restore(uuid, require_version(ctx["query"]), parse_reasons(_query_pairs(ctx["req"].query)))
 
     push("restore", "POST", f"{base}/:uuid/restore", restore_handler)
 
     async def purge_handler(ctx):
         uuid = require_uuid_param(ctx["params"]["uuid"])
-        return await service["purge"](uuid, require_version(ctx["query"]))
+        return await service.purge(uuid, require_version(ctx["query"]))
 
     push("purge", "DELETE", f"{base}/:uuid/purge", purge_handler)
 

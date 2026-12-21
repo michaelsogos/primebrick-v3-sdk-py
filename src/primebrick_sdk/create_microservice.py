@@ -260,7 +260,7 @@ async def create_microservice(
 
     # 14. registration — endpoints carry auto-declared entities/events.
     entity_decls = list(getattr(route_handler, "entity_decls", None) or getattr(route_handler, "entityDecls", []) or [])
-    entities = sorted(d.get("entity_name") or d.get("entityName") for d in entity_decls)
+    entities = sorted(d.entity_name for d in entity_decls)
     event_emits = [{"subject": f"events.{schema}.{e}.>"} for e in entities]
     registrar_endpoints: dict[str, Any] = {"health": "/health", **endpoints}
     # Entity-nav derivation — the SAME entity decls that built the routes
