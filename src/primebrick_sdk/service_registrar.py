@@ -283,25 +283,62 @@ class ServiceRegistrar:
         payload = self._register_payload(verdict)
         attempt = 1
         while True:
-            try:
-                ack = await call_nats(
-                    self._nc,
-                    self._key_provider,
-                    SERVICE_SUBJECTS["REGISTER"],
-                    payload,
-                    timeout_ms=REGISTER_REQUEST_TIMEOUT_MS,
-                )
-                if isinstance(ack, dict) and ack.get("registered"):
-                    # Registration is not complete until the restart watcher is
-                    # attached: a later gateway_online beacon must never race the
-                    # still-unsubscribed service.
-                    await self._watch_gateway_restarts()
-                    return
-                logger.warn(f"service.register rejected by BE — {ack.get('error') if isinstance(ack, dict) else 'no ack'} — retrying in 5s")
-            except Exception as exc:
-                logger.warn(f"service.register attempt {attempt + 1} in 5s ({exc})")
+            outcome = await self._attempt_register(payload)
+            if outcome[0]:
+                # Registration is not complete until the restart watcher is
+                # attached: a later gateway_online beacon must never race the
+                # still-unsubscribed service.
+                await self._watch_gateway_restarts()
+                return
+            kind, error = outcome[1], outcome[2]
+            if kind == "rejected":
+                logger.warn(f"service.register rejected by BE — {error or 'no ack'} — retrying in 5s")
+            else:
+                logger.warn(f"service.register attempt {attempt + 1} in 5s ({error})")
             attempt += 1
             await asyncio.sleep(REGISTER_RETRY_BACKOFF_SECONDS)
+
+    async def _attempt_register(self, payload: dict[str, Any]) -> tuple[bool, str, str | None]:
+        """One single registration attempt — never retries. Returns
+        (acked, kind, error) instead of raising so both the boot retry loop
+        and the periodic re-registration tick branch without exception plumbing.
+        Exact mirror of the TS reference attemptRegister."""
+        try:
+            ack = await call_nats(
+                self._nc,
+                self._key_provider,
+                SERVICE_SUBJECTS["REGISTER"],
+                payload,
+                timeout_ms=REGISTER_REQUEST_TIMEOUT_MS,
+            )
+            if isinstance(ack, dict) and ack.get("registered"):
+                return (True, "rejected", None)
+            return (False, "rejected", ack.get("error") if isinstance(ack, dict) else "no ack")
+        except Exception as exc:
+            return (False, "unreachable", str(exc))
+
+    async def _periodic_reregister(self) -> None:
+        """Periodic re-registration — the rendezvous-by-repetition mechanism
+        (R.48, user-ratified over any durable beacon): every heartbeat interval
+        tick re-fires one single-shot registration on the fixed service.register
+        queue subject. Whoever answers is the live gateway — lancelot or any
+        copy — regardless of its ephemeral HTTP port, because registration never
+        travels over HTTP. A lost cycle is irrelevant by construction: the next
+        tick converges. Success is silent (routine maintenance, every 30s
+        forever); failure logs once per cycle like the heartbeat does."""
+        if self._reregister_in_progress:
+            return
+        self._reregister_in_progress = True
+        try:
+            verdict = await self._run_health_checks()
+            payload = self._register_payload(verdict)
+            acked, kind, error = await self._attempt_register(payload)
+            if not acked:
+                logger.warn(f"periodic re-registration failed ({kind}: {error or 'unknown'}) — next tick retries")
+        except Exception as exc:
+            logger.warn(f"periodic re-registration error ({exc}) — next tick retries")
+        finally:
+            self._reregister_in_progress = False
 
     async def send_heartbeat(self) -> None:
         try:
@@ -316,10 +353,19 @@ class ServiceRegistrar:
             logger.error(f"Heartbeat error for {self.config.get('service_code') or self.config.get('code')}: {exc}")
 
     async def _heartbeat_loop(self) -> None:
+        """Heartbeat cadence loop — and the periodic re-registration ticks with it
+        (R.48, exact mirror of the TS reference): every interval tick emits the
+        heartbeat AND re-fires one single-shot registration. The first
+        re-registration lands one full interval after boot — never on the
+        immediate first heartbeat, which would duplicate the registration that
+        just succeeded. Sequential awaits: the heartbeat publish is sub-ms
+        fire-and-forget to the broker, so the tick period is the interval in
+        every healthy scenario."""
         await self.send_heartbeat()
         while True:
             await asyncio.sleep(self.config["heartbeat_interval_ms"] / 1000)
             await self.send_heartbeat()
+            await self._periodic_reregister()
 
     def start_heartbeat(self) -> asyncio.Task[None]:
         """Start heartbeat as a cancellable asyncio task. The first emission is
