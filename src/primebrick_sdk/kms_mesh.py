@@ -19,9 +19,11 @@ contiguous — byte-exact the node-era assembly. wrap/unwrap carry NO AAD
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import os
 import re
+import weakref
 from typing import Callable
 
 from cryptography.exceptions import InvalidTag
@@ -332,21 +334,105 @@ class MeshDekCustody:
 
 
 # ── boot/hint sync — pull the mesh rendezvous into the RAM store ────────────
+#
+# Collective-memory self-heal (python port of TS cf0b555, user directive
+# 2026-12-21): when the rendezvous is gone but this process holds legitimate
+# material in RAM, the sync republishes it — same material, byte-identical,
+# NEVER minting. Guards, all mandatory:
+#  1. anchor sealed — the durability chain was complete when the material
+#     was adopted, so the material is legitimate custody, never minting;
+#  2. RAM-current == max anchored generation — anti-regression: a stale
+#     consumer (rotation hint lost) refuses, the fresh one heals;
+#  3. SET NX — first writer wins atomically; concurrent healers race
+#     harmlessly, everyone converges via window-replace on next sync.
+# The per-store watchdog re-syncs every interval (default 30s, env override
+# KMS_MESH_SELFHEAL_INTERVAL_MS): loss-while-alive heals within one interval
+# instead of waiting for a hint that may never come.
 
 
-def sync_mesh_from_infra(store: MeshRootStore, redis_get: Callable[[str], str | None], anchor_exists: Callable[[], bool]) -> dict:
+_self_heal_watchdogs: weakref.WeakSet = weakref.WeakSet()
+
+
+def _ensure_self_heal_watchdog(
+    store: MeshRootStore,
+    redis_get: Callable[[str], str | None],
+    anchor_exists: Callable[[], bool],
+    redis_set_nx: Callable[[str, str], bool] | None,
+    max_anchor_generation: Callable[[], int | None] | None,
+    self_heal_interval_ms: int | None,
+) -> None:
+    """One asyncio task per store, started on the first adoption with
+    write-capable ports. The periodic re-sync IS the "first occasion" of the
+    ratified anatomy. Without a running loop there is nothing the task can
+    live on — the watchdog simply does not start (a later sync inside a loop
+    remains free to start it: the store is registered only on success)."""
+    if redis_set_nx is None or max_anchor_generation is None:
+        return
+    if store in _self_heal_watchdogs:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    _self_heal_watchdogs.add(store)
+    interval_ms = self_heal_interval_ms if self_heal_interval_ms is not None else int(os.environ.get("KMS_MESH_SELFHEAL_INTERVAL_MS", "30000"))
+
+    async def _watchdog() -> None:
+        while True:
+            await asyncio.sleep(interval_ms / 1000.0)
+            try:
+                sync_mesh_from_infra(
+                    store,
+                    redis_get,
+                    anchor_exists,
+                    redis_set_nx=redis_set_nx,
+                    max_anchor_generation=max_anchor_generation,
+                    self_heal_interval_ms=self_heal_interval_ms,
+                )
+            except Exception:
+                # fail-silent by design: a transient Redis/PG error must never
+                # kill the watchdog — the next interval is the next occasion.
+                pass
+
+    loop.create_task(_watchdog())
+
+
+def sync_mesh_from_infra(
+    store: MeshRootStore,
+    redis_get: Callable[[str], str | None],
+    anchor_exists: Callable[[], bool],
+    *,
+    redis_set_nx: Callable[[str, str], bool] | None = None,
+    max_anchor_generation: Callable[[], int | None] | None = None,
+    self_heal_interval_ms: int | None = None,
+) -> dict:
     """Boot/hint sync — pull the mesh rendezvous into the RAM store and pin
     the custody-seal fact. Idempotent and monotonic: safe on every hint
     event. Consumers NEVER generate — a consumer finding an empty mesh
     observes "no root" and every custody operation fails closed.
-    Window-replace semantics: the rendezvous IS the authoritative window."""
+    Window-replace semantics: the rendezvous IS the authoritative window.
+    Keyword ports redis_set_nx/max_anchor_generation are optional — absent
+    means read-only sync exactly as before the self-heal wave."""
     raw = redis_get(KMS_MESH_RENDEZVOUS_KEY)
     sealed = anchor_exists()
     if sealed:
         store.mark_anchor_sealed()
     if raw is None:
+        ram_current = store.current_generation()
+        if sealed and ram_current is not None and redis_set_nx is not None and max_anchor_generation is not None:
+            anchored = max_anchor_generation()
+            if anchored is not None and ram_current == anchored:
+                window = {}
+                for generation in store.window_generations():
+                    material = store.root_for(generation)
+                    if material is not None:
+                        window[generation] = material
+                won = redis_set_nx(KMS_MESH_RENDEZVOUS_KEY, encode_mesh_window(window))
+                if won:
+                    return {"action": "adopted", "generation": ram_current, "anchor_sealed": sealed}
         return {"action": "mesh-empty", "generation": None, "anchor_sealed": sealed}
     window = decode_mesh_window(raw)
     store.replace_window(window)
     current = max(window.keys()) if window else None
+    _ensure_self_heal_watchdog(store, redis_get, anchor_exists, redis_set_nx, max_anchor_generation, self_heal_interval_ms)
     return {"action": "adopted", "generation": current, "anchor_sealed": sealed}
