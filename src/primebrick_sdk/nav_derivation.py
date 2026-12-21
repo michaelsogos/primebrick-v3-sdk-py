@@ -3,10 +3,10 @@ the routes also derive the module's navigation leaves, so an entity can never
 be served-but-invisible again.
 
 Python mirror of `@primebrick/sdk` `http/derive-entity-nav.ts`. Recognition
-is structural, never import-based: the service carrier (a plain dict in the
-python service shape) exposes the entity class's derived markers as keys —
-`relation_facet`/`dict_facet`/`table_name` — mirroring the getters dal-pg
-exposes on every TS DomainService.
+is structural, never import-based: the service object exposes the entity
+class's derived markers as attributes — `relation_facet`/`dict_facet`/
+`table_name` — mirroring the getters dal-pg exposes on every TS
+DomainService.
 
     service["relation_facet"]  -> NEVER a leaf — bridge/edge entities (the
                                   CRUD API stays for machine consumers)
@@ -96,7 +96,7 @@ def _create_form_fields(decl):
     (`managed`) and read-only materializations (`kind`) are never client-
     supplied; `immutable` IS editable on create so it stays. Ordered by the
     column's meta `order`."""
-    meta = decl.get("meta") or {}
+    meta = decl.meta or {}
     columns = meta.get("columns")
     if not columns:
         return []
@@ -116,7 +116,7 @@ def _create_form_fields(decl):
 
 def derive_entity_nav(decls, nav, opts):
     """Mirror of deriveEntityNav — consumes the snake_case wire-shaped
-    documents natively (the python service carrier is a plain dict, the
+    documents natively (decls are typed EntityRouteDecl objects, the
     declaration vocabulary is snake_case throughout)."""
     if not nav or len(decls) == 0:
         return nav
@@ -145,22 +145,22 @@ def derive_entity_nav(decls, nav, opts):
         tree = upsert_nav_leaf(tree, leaf, {"group_path": group_path, "make_group": make_group, "merge": cosmetic_nav_merge})
 
     for decl in decls:
-        if decl.get("nav") is False:
+        if decl.nav is False:
             continue
-        if decl.get("entity_name") in suppressed:
+        if decl.entity_name in suppressed:
             continue
-        svc = decl.get("service") or {}
-        if "relation_facet" in svc:
+        svc = decl.service
+        if getattr(svc, "relation_facet", None) is not None:
             continue
-        table = svc.get("table_name")
+        table = getattr(svc, "table_name", None)
         if not table:
             raise NavDerivationError(
-                f'deriveEntityNav: entity "{decl.get("entity_name")}" exposes no service.tableName — '
+                f'deriveEntityNav: entity "{decl.entity_name}" exposes no service.tableName — '
                 "the nav derivation builds leaf paths from it. Expose the getter (dal-pg DomainService does) "
                 "or opt out explicitly with nav:false on the decl"
             )
-        is_dict = "dict_facet" in svc
-        meta = decl.get("meta") or {}
+        is_dict = getattr(svc, "dict_facet", None) is not None
+        meta = decl.meta or {}
         navigation = meta.get("navigation") or {}
         meta_group_path = navigation.get("group_path")
         if is_dict:
@@ -168,7 +168,7 @@ def derive_entity_nav(decls, nav, opts):
             # `@ReasonOf` companions get the VERTICAL path by construction
             # (TIC-26, user-ratified): owner -> field -> kind, never a monster
             # flat slug; non-companions never get a vertical one.
-            companion = svc.get("reason_companion_facet")
+            companion = getattr(svc, "reason_companion_facet", None)
             if companion:
                 kind_leaf = "reasons" if companion.get("kind") == "vocab" else "reason_graphs"
                 href = f"{settings_prefix}/{companion['owner_table']}/{companion['parent_field']}/{kind_leaf}"
@@ -182,19 +182,19 @@ def derive_entity_nav(decls, nav, opts):
                 list(meta_group_path) if meta_group_path and len(meta_group_path) > 0 else ["settings", "enumerators"],
             )
             if not any(r.get("route") == href for r in routes):
-                routes.append({"route": href, "kind": "dict", "entity": decl.get("entity_name"), "label_key": label_key})
+                routes.append({"route": href, "kind": "dict", "entity": decl.entity_name, "label_key": label_key})
             continue
         # Standard entity — list leaf in the operational placement; create when
         # the permission is declared (presence registers the route — the leaf
         # never outlives the surface it points at).
-        permissions = decl.get("permissions") or {}
-        if not permissions.get("list"):
+        permissions = decl.permissions
+        if permissions.list is None or permissions.list is False:
             continue
         label_key = f"{opts['module_code']}.{table}.nav"
         list_href = f"{primary}/{table}"
         placement = operational_path(meta_group_path)
         upsert({"id": table, "label_key": label_key, "href": list_href}, placement)
-        if permissions.get("create"):
+        if permissions.create is not None and permissions.create is not False:
             # The create leaf ALWAYS follows the route's fate (user-ratified
             # 2026-11-27). Placement: POPOVER-ONLY — `sidebar:false` is derived
             # structure, never authored-overridable.
@@ -204,15 +204,15 @@ def derive_entity_nav(decls, nav, opts):
                 placement,
             )
         if not any(r.get("route") == list_href for r in routes):
-            routes.append({"route": list_href, "kind": "list", "entity": decl.get("entity_name"), "label_key": label_key})
-        if permissions.get("create"):
+            routes.append({"route": list_href, "kind": "list", "entity": decl.entity_name, "label_key": label_key})
+        if permissions.create is not None and permissions.create is not False:
             create_href = f"{list_href}/create"
             if not any(r.get("route") == create_href for r in routes):
                 fields = _create_form_fields(decl)
                 routes.append({
                     "route": create_href,
                     "kind": "create",
-                    "entity": decl.get("entity_name"),
+                    "entity": decl.entity_name,
                     "label_key": f"{opts['module_code']}.{table}.nav.create",
                     "page_props": {"form": {"fields": fields}},
                 })
