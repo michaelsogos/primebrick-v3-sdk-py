@@ -70,6 +70,7 @@ async def create_microservice(
     db_patches: dict[str, Any] | None = None,
     db_banner: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
+    mesh_sync_port: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     logger.info(f"Starting {service_name} microservice...", {"tags": ["core"]})
 
@@ -170,7 +171,27 @@ async def create_microservice(
     await nc.subscribe("secret_vault.rotated", cb=_on_vault_rotated)
     await nc.flush()
 
-    # 8. shared config — best effort.
+    # 7c. mesh rotation hints — metadata-only broadcast on the galahad
+    # subjects (mirror of the reference rotation-sweep-wiring.ts:92-98):
+    # the correct consumer reaction is a re-pull of the rendezvous, never a
+    # material fetch — key material NEVER travels the bus. Fire-and-forget
+    # convergence: a lost hint is irrelevant by construction because the
+    # watchdog re-syncs on interval and the next hint re-pulls.
+    if mesh_sync_port is not None:
+        async def _on_mesh_rotation(msg: Any) -> None:
+            try:
+                await mesh_sync_port()
+            except Exception as sync_err:
+                logger.warn(f"mesh re-sync on rotation hint failed — watchdog converges: {sync_err}", {"tags": ["core", "fle"]})
+
+        await nc.subscribe("galahad.rotation_committed", cb=_on_mesh_rotation)
+        await nc.subscribe("galahad.rotation_retired", cb=_on_mesh_rotation)
+        await nc.flush()
+
+    # 8. shared config — best effort. The redis singleton wires here (mirror of
+    # the reference initCacheFromSharedConfig inside the factory boot): the FLE
+    # mesh rendezvous consumes it through get_redis_client() — best-effort by
+    # construction, a failed connect never walls the boot.
     try:
         shared = await fetch_shared_config(nc, provider)
         global_keys = [k for k in ("redis_url", "telemetry") if isinstance(shared, dict) and shared.get(k)]
@@ -178,6 +199,18 @@ async def create_microservice(
             f"Global configuration received from BE — {len(global_keys)} keys found ({', '.join(global_keys) or 'none'})",
             {"tags": ["core"]},
         )
+        redis_url = shared.get("redis_url") if isinstance(shared, dict) else None
+        if redis_url:
+            from .redis_client import create_redis_client
+
+            try:
+                # sync-shaped client (port decision — the mesh machinery is
+                # sync); the connect ping is milliseconds-fast, dispatched
+                # through to_thread like every blocking call in the brick.
+                await asyncio.to_thread(create_redis_client, redis_url)
+                logger.done("Redis connected (mesh rendezvous channel)", {"tags": ["core"]})
+            except Exception as redis_err:
+                logger.warn(f"Redis connection failed — mesh sync stays fail-closed: {redis_err}", {"tags": ["core"]})
     except Exception:
         pass
 
