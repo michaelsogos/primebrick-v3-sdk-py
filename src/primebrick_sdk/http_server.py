@@ -36,6 +36,7 @@ except ImportError:  # sibling-core resolution seam — same pattern as nats_eve
 from .http_signing import is_sensitive_internal_header, verify_internal_request
 from .nonce_cache import is_nonce_replay
 from .instance_identity import get_instance_id
+from .errors.dal_error_mapper import map_dal_error
 
 SIGNING_HEADER_SERVICE = "x-pb-service"
 # Same constant as the reference http-signing chain — replay protection
@@ -296,6 +297,15 @@ async def create_http_server(
         try:
             await handle(req, res)
         except Exception as err:
+            # DAL errors (ERR01–ERR14, 57014, 23505, NOT_FOUND…) → typed RFC
+            # 7807 via the shared mapper — mirror of the reference boundary
+            # order: the mapper runs BEFORE the crash-mapping fallback, and
+            # its null outcome (unmapped) is what falls through.
+            mapped = map_dal_error(err, req.path)
+            if mapped is not None:
+                res.write_head(mapped["status"], {"Content-Type": "application/json"})
+                res.end(ext_json_dumps(mapped["body"]))
+                return
             internal_code = getattr(err, "internal_code", None)
             is_auth_error = internal_code is not None
             status = getattr(err, "status", None) or (401 if is_auth_error else 500)
