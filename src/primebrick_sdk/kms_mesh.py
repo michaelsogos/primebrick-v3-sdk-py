@@ -397,6 +397,25 @@ def _ensure_self_heal_watchdog(
     loop.create_task(_watchdog())
 
 
+def anchor_exists_pg(execute: Callable[[str, list], list]) -> bool:
+    """Canonical PG-metadata anchor probe — mirror of anchorExistsPg. True when
+    the anchor row exists (ceremony committed). Metadata-only — the query is
+    an existence check, never key material."""
+    rows = execute("SELECT 1 AS one FROM galahad.root_anchor LIMIT 1", [])
+    return len(rows) > 0
+
+
+def max_anchor_generation_pg(execute: Callable[[str, list], list]) -> int | None:
+    """Canonical PG-metadata max-generation oracle — the anti-regression guard
+    input. Metadata-only: generation numbers, never key material."""
+    rows = execute("SELECT max(generation) AS max_gen FROM galahad.root_anchor", [])
+    if not rows:
+        return None
+    row = rows[0]
+    value = row.get("max_gen") if isinstance(row, dict) else row[0]
+    return int(value) if value is not None else None
+
+
 def sync_mesh_from_infra(
     store: MeshRootStore,
     redis_get: Callable[[str], str | None],

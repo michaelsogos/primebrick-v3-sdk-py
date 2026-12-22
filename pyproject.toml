@@ -27,6 +27,10 @@ dependencies = [
     # including its sole runtime transitive dependency.
     "openpyxl==3.1.5",
     "et-xmlfile==2.0.0",
+    # redis==8.2.1: the mesh-rendezvous client of the FLE boot wiring (W-FLE.3,
+    # admission pre-allocated by the lane notes) — uploaded 2026-12-14, 9 days
+    # at pin time, 7-day rule satisfied.
+    "redis==8.2.1",
 ]
 
 [project.optional-dependencies]
