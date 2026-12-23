@@ -281,7 +281,7 @@ def cached_parse_numeric(pattern: str, column_key: str) -> dict[str, Any]:
 NUMERIC_TYPES = {"number", "currency", "percentage"}
 
 
-def validate_numeric_for_column(parsed: dict[str, Any], export_type: str, column_key: str) -> None:
+def validate_numeric_for_column(parsed: dict[str, Any], export_type: Any, column_key: str) -> None:
     if export_type not in NUMERIC_TYPES:
         raise _err(
             column_key,

@@ -27,7 +27,10 @@ class GracefulShutdown:
 
             for sig, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130)):
                 try:
-                    loop.add_signal_handler(sig, lambda s=sig, c=code: asyncio.ensure_future(self.shutdown(s.name, c)))
+                    def _on_signal(s=sig, c=code) -> None:
+                        asyncio.ensure_future(self.shutdown(s.name, c))
+
+                    loop.add_signal_handler(sig, _on_signal)
                 except (NotImplementedError, RuntimeError):
                     pass
         except Exception:

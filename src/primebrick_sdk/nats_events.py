@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import Any, cast
 
 # Windows-first doctrine: stdio utf-8 before anything prints.
 if sys.stdout.encoding and sys.stdout.encoding.lower() != "utf-8":
-    sys.stdout.reconfigure(encoding="utf-8")
+    cast(Any, sys.stdout).reconfigure(encoding="utf-8")
 
 from nats.js.api import StreamConfig  # noqa: E402
 from nats.js.errors import NotFoundError  # noqa: E402
@@ -33,7 +34,7 @@ from primebrick_core.fabric_crypto import (  # noqa: E402
     seal_envelope,
 )
 
-from .message_key_provider import MessageKeyProvider  # noqa: E402
+from .message_key_provider import MESSAGE_KEY_PART_A, MessageKeyProvider  # noqa: E402
 
 # ─── constants — contract-verbatim ───────────────────────────────────────────
 
@@ -45,7 +46,6 @@ ENTITY_EVENTS_MAX_MSGS_PER_SUBJECT = 100
 # partA — fleet-common derivation root, compile-time constant in EVERY fabric
 # artifact (TS sdk, python sdk): the same value, never a per-language fork.
 # Not a credential: useless alone without live access to partB in PG.
-MESSAGE_KEY_PART_A = "pb-mkroot-v1:8f3c2a91e47b4d06f1a593c7d28b4e05a6c1f902d7b3485e96a0c3d51f2e7b89"
 
 ENVELOPE_MARKER = 1
 IV_BYTES = 12
@@ -53,50 +53,6 @@ IV_BYTES = 12
 
 def entity_event_subject(service_code: str, entity: str, uuid_value: str) -> str:
     return f"events.{service_code}.{entity}.{uuid_value}"
-
-
-# ─── key provider — derivation + cache, never owns the connection ────────────
-
-class MessageKeyProvider:
-    """Python mirror of the sdk MessageKeyProvider: the reader is injected
-    (direct DAL read in production, fixture-fake material in the spec
-    harness); the provider owns derivation and the generation cache only."""
-
-    def __init__(self, reader, part_a: str = MESSAGE_KEY_PART_A):
-        self._reader = reader  # async callable -> {"generation": int, "generations": {str: str}} | None
-        self._part_a = part_a
-        self._keys: dict[int, bytes] = {}
-        self._current_generation: int | None = None
-
-    async def refresh(self) -> None:
-        material = await self._reader() if callable(self._reader) else self._reader
-        self._keys.clear()
-        self._current_generation = None
-        if not material:
-            return
-        for gen_str, part_b in (material.get("generations") or {}).items():
-            try:
-                g = int(gen_str)
-            except (TypeError, ValueError):
-                continue
-            if part_b:
-                self._keys[g] = derive_message_key(self._part_a, part_b, g)
-        generation = material.get("generation")
-        if generation in self._keys:
-            self._current_generation = generation
-
-    def ready(self) -> bool:
-        return self._current_generation is not None
-
-    def current_key(self):
-        """Publishers seal ONLY with the current generation."""
-        if self._current_generation is None:
-            return None
-        key = self._keys.get(self._current_generation)
-        return {"key": key, "generation": self._current_generation} if key else None
-
-    def key_for_generation(self, generation: int):
-        return self._keys.get(generation)
 
 
 # ─── sealing — the outbound wire shape ───────────────────────────────────────

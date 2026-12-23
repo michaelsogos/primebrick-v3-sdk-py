@@ -102,7 +102,7 @@ def to_validation_error(exc: BaseException) -> ValidationError:
                     "message": iss.get("message") if isinstance(iss, dict) and isinstance(iss.get("message"), str) else "invalid value",
                 }
             )
-        detail = "; ".join(f"{i['path']}: {i['message']}" if i["path"] else i["message"] for i in norm)
+        detail = "; ".join(f"{i['path']}: {i['message']}" if i["path"] else str(i["message"]) for i in norm)
         return ValidationError(detail, "VALIDATION_ERROR", {"issues": norm})
     return ValidationError(str(exc) if isinstance(exc, Exception) else str(exc))
 
@@ -425,6 +425,11 @@ def make_rpc_router(routes: list[RpcRoute], deps: Mapping[str, Any] | None = Non
                 user = await verify_api_key(req.headers, port)
 
             if route.permissions:
+                # construction invariant: permissions exist only on user/api_key
+                # routes, where the middleware chain above has already resolved
+                # the user — a public+permissions declaration is a nonsense
+                # construction that the reference crashes on exactly the same way.
+                assert user is not None
                 enforce_rbac(user, list(route.permissions), route.rbac_mode)
 
             if route.mfa:
