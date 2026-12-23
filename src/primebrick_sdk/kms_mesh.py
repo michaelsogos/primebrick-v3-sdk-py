@@ -31,6 +31,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from primebrick_core.ext_json import loads as ext_json_loads, dumps as ext_json_dumps
 
+try:
+    from primebrick_dal.field_write_path import FleKeyDestroyedError
+except ImportError:  # sibling-dal resolution seam — same pattern as entity_meta
+    import sys
+    sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[3] / "primebrick-v3-dal-py" / "src"))
+    from primebrick_dal.field_write_path import FleKeyDestroyedError
+
 IV_BYTES = 12
 TAG_BYTES = 16
 ROOT_BYTES = 32
@@ -60,11 +67,14 @@ class FleCustodyUnsealedError(Exception):
     code = "FLE_CUSTODY_UNSEALED"
 
 
-class FleKeyDestroyedError(Exception):
-    """The subject's key was crypto-shredded — terminal evidence state,
-    never a silent re-mint. Mirrors the reference FLE_KEY_DESTROYED."""
-
-    code = "FLE_KEY_DESTROYED"
+# FleKeyDestroyedError is NOT defined here — W-FLE.7 reunification: exactly
+# one class exists in the python ecosystem, defined in the dal (the custody
+# error home, mirror of crypto/field-key-custody.ts) and re-exported from
+# this module (mirror of dek-custody.ts `export { FleKeyDestroyedError }`).
+# The import at module top IS the re-export — consumers importing it from
+# primebrick_sdk.kms_mesh keep working byte-identically, and isinstance now
+# matches across the whole ecosystem. Before the reunification this module
+# carried a twin definition and isinstance across the modules never matched.
 
 
 # ── wrapped blob grammar (pure data — the frozen shape) ────────────────────
