@@ -157,3 +157,124 @@ class NatsEntityEventPort:
 
 def make_nats_entity_event_port(js, key_provider: MessageKeyProvider, service_code: str) -> NatsEntityEventPort:
     return NatsEntityEventPort(js, key_provider, service_code)
+
+
+# ─── the wiring layer (W-EV.1) — sync fire-and-forget adaptation ─────────────
+#
+# Reference anatomy (sdk nats/entity-events.ts wireEntityEventEmission): the
+# emission port is bound at initDal time as a PURE, I/O-free assignment; the
+# NATS effects defer to onConnect — ensure the ENTITY_EVENTS stream, then the
+# consumption subscription. The python mirror adapts one impedance honestly:
+# the production write path is sync psycopg (dispatched through
+# asyncio.to_thread), while the NATS publish is async — so the port the dal
+# sees is SYNC fire-and-forget: emit() schedules the sealed publish onto the
+# captured service loop and returns before any I/O completes, exactly the
+# reference `void port.emit().catch()` semantics. Write outcomes never wait
+# on, and never fail because of, the bus.
+
+import asyncio  # noqa: E402
+import sys as _sys  # noqa: E402
+
+
+class SyncFireAndForgetEventPort:
+    """The sync fire-and-forget adapter the dal layer consumes. Wraps the
+    async NatsEntityEventPort: emit(draft) schedules the coroutine onto the
+    loop captured at wiring time — from any thread (production writes run in
+    asyncio.to_thread workers) — and returns immediately. Failures surface
+    in the done-callback exactly like the reference `.catch(logger)` seam:
+    loud on stderr, never in the write path."""
+
+    def __init__(self, async_port, loop):
+        self._port = async_port
+        self._loop = loop
+
+    def emit(self, draft) -> None:
+        try:
+            coro = self._port.emit(draft)
+        except Exception as exc:  # noqa: BLE001 — sealing can fail synchronously
+            print(f"[entity-events] emission failed before scheduling (isolated): {exc}", file=_sys.stderr)
+            return
+        try:
+            fut = asyncio.run_coroutine_threadsafe(coro, self._loop)
+        except Exception as exc:  # noqa: BLE001 — loop closing at shutdown etc.
+            coro.close()
+            print(f"[entity-events] emission scheduling failed (isolated): {exc}", file=_sys.stderr)
+            return
+
+        def _report(f):
+            try:
+                exc = f.exception()
+            except Exception:  # noqa: BLE001 — cancelled futures etc.
+                return
+            if exc is not None:
+                print(f"[entity-events] emission failed (isolated, write unaffected): {exc}", file=_sys.stderr)
+
+        fut.add_done_callback(_report)
+
+
+# process-level singleton — mirror of the reference dal.eventPort assignment:
+# ONE injection point every service composition reads, so the boot wiring and
+# the in-process spec wiring converge on exactly the same seam.
+_entity_event_port = None
+
+
+def set_entity_event_port(port) -> None:
+    global _entity_event_port
+    _entity_event_port = port
+
+
+def get_entity_event_port():
+    """The composition-time read seam — services pass this into
+    make_entity_service(event_port=...). None before wiring: writes are
+    eventless by construction, exactly like the reference."""
+    return _entity_event_port
+
+
+async def wire_entity_events(nc, pool, *, service_code: str):
+    """The boot wiring — mirror of wireEntityEventEmission + the onConnect
+    effects, adapted to the already-connected python boot order (nats connect
+    precedes this call by construction):
+
+    1. ensure the ENTITY_EVENTS stream (idempotent — 72h / 100-per-subject /
+       discard-old, the contract shape);
+    2. construct the async emission port over the PROCESS key provider (the
+       same singleton the fabric message sealing already uses — entity events
+       are fabric-sealed traffic, never a second key chain);
+    3. wrap it sync fire-and-forget on the RUNNING loop and install the
+       singleton every service composition reads.
+
+    Returns the installed port. Never raises for stream/provider absence —
+    emission degrades to loud-isolated failures at first traffic, exactly
+    the reference tolerance; the singleton is installed regardless so a late
+    vault self-heal closes the gap without a re-wire."""
+    global _entity_event_port
+
+    js = nc.jetstream()
+    try:
+        await ensure_entity_events_stream(js)
+    except Exception as exc:  # noqa: BLE001 — tolerant at boot, loud in log
+        print(f"[entity-events] ENTITY_EVENTS stream ensure failed at boot — first traffic retries honestly: {exc}", file=_sys.stderr)
+
+    from .message_key_provider import MessageKeyProvider as CanonicalProvider, get_message_key_provider, set_message_key_provider
+    from .secret_vault import SecretVaultReader
+
+    provider = get_message_key_provider()
+    if provider is None:
+        # reactive self-heal anatomy (mirror of wireFabricKeyProvider): the
+        # production boot wires the singleton before this step, but a degraded
+        # or minimal boot can reach here first — construct the canonical
+        # vault-read provider on the spot and install it, so the gap closes
+        # by construction instead of staying eventless until a restart.
+        reader = SecretVaultReader(pool, "system")
+        provider = CanonicalProvider(lambda: reader.read_generations("global", "service_message_key_material"))
+        set_message_key_provider(provider)
+    try:
+        if not provider.ready():
+            await provider.refresh()
+    except Exception as exc:  # noqa: BLE001 — tolerant at boot by doctrine
+        print(f"[entity-events] key provider refresh failed at wiring — reactive self-heal retries at first traffic: {exc}", file=_sys.stderr)
+
+    async_port = NatsEntityEventPort(js, provider, service_code)
+    port = SyncFireAndForgetEventPort(async_port, asyncio.get_running_loop())
+    set_entity_event_port(port)
+    return port

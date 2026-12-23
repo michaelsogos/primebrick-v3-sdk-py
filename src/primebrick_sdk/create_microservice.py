@@ -188,6 +188,19 @@ async def create_microservice(
         await nc.subscribe("galahad.rotation_retired", cb=_on_mesh_rotation)
         await nc.flush()
 
+    # 7d. entity-events emission wiring (W-EV.1) — mirror of the reference
+    # wireEntityEventEmission onConnect effects: ensure the ENTITY_EVENTS
+    # stream, bind the emission port over the process key provider, install
+    # the singleton every service composition reads. Tolerant by construction
+    # — a failed ensure never walls the boot; emission retries honestly at
+    # first traffic and the vault reactive self-heal closes key gaps.
+    try:
+        from .nats_events import wire_entity_events
+
+        await wire_entity_events(nc, dal_pool(), service_code=service_name)
+    except Exception as evt_err:
+        logger.warn(f"entity-events wiring failed at boot — writes stay eventless until a restart: {evt_err}", {"tags": ["core"]})
+
     # 8. shared config — best effort. The redis singleton wires here (mirror of
     # the reference initCacheFromSharedConfig inside the factory boot): the FLE
     # mesh rendezvous consumes it through get_redis_client() — best-effort by
