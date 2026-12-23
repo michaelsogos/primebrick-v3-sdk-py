@@ -277,4 +277,62 @@ async def wire_entity_events(nc, pool, *, service_code: str):
     async_port = NatsEntityEventPort(js, provider, service_code)
     port = SyncFireAndForgetEventPort(async_port, asyncio.get_running_loop())
     set_entity_event_port(port)
+
+    # ── cross-instance RAM-index coherence consumption (W-EV.2) — mirror of
+    #    the reference wireEntityEventEmission onConnect subscription: every
+    #    replica aligns its volatile index from the entity events of its OWN
+    #    service. Broadcast WITHOUT queue group — every instance must receive
+    #    each event (lifecycle events / cache invalidation are exactly the
+    #    sanctioned unqueued class). Ciphertext-clean events carry no
+    #    plaintext: the handler refetches + re-opens inside this instance's
+    #    own trust domain, version-stamped so out-of-order replays discard
+    #    themselves. Local writes never wait on this — the write-through and
+    #    the post-commit drain update the local index synchronously; the echo
+    #    re-applies idempotently. ─────────────────────────────────────────────
+    from .service_registrar import decode_inbound_message
+
+    async def _on_entity_event(msg) -> None:
+        try:
+            payload = decode_inbound_message(provider, bytes(msg.data))
+        except Exception:
+            # malformed or unauthenticated traffic is a no-op, never a trigger
+            return
+        if not isinstance(payload, dict):
+            return
+        envelope = payload.get("event")
+        if not isinstance(envelope, dict):
+            return
+        entity = envelope.get("entity")
+        uuid_value = envelope.get("uuid")
+        action = envelope.get("action")
+        if not entity or not uuid_value or not action:
+            return
+
+        def _dispatch():
+            # lazy import inside the consumer — mirror of the reference
+            # dal.ts lazy import("../query/ram-index.js"): the dependency
+            # direction stays composition-level, never a static module edge.
+            from primebrick_dal.ram_index import ram_index_handle_entity_event_by_name
+
+            ram_index_handle_entity_event_by_name(entity, {
+                "uuid": uuid_value,
+                "action": action,
+                "version": envelope.get("version"),
+            })
+
+        try:
+            # the handler's refetch is sync psycopg — never on the event loop:
+            # a slow alignment must never stall the consumer or the service.
+            await asyncio.to_thread(_dispatch)
+        except Exception as exc:  # noqa: BLE001 — coherence is best-effort
+            # across instances — a failed alignment never breaks the consumer
+            # loop; the next event re-aligns, and cold indexes self-heal at
+            # warm by construction.
+            print(f"[entity-events] ram index alignment failed (isolated, consumer unaffected): {exc}", file=_sys.stderr)
+
+    try:
+        await nc.subscribe(f"events.{service_code}.>", cb=_on_entity_event)
+    except Exception as exc:  # noqa: BLE001 — tolerant at boot like the rest
+        print(f"[entity-events] consumption subscription failed at boot — cross-instance coherence degraded until restart: {exc}", file=_sys.stderr)
+
     return port
