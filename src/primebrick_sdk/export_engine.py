@@ -129,7 +129,7 @@ def _values_from_sparse(row_values: dict[int, Any], max_col: int) -> list[Any]:
 def _prepare_typed_value(record: dict[str, Any], mapped: str, metadata: dict[str, Any], default_timezone: str) -> Any:
     value = record.get(mapped)
     field_metadata = (metadata.get("fields") or {}).get(mapped)
-    if field_metadata and value not in (None, ""):
+    if field_metadata and value is not None and value != "":
         typ = field_metadata.get("type")
         if typ in ("date", "datetime"):
             if field_metadata.get("pattern"):

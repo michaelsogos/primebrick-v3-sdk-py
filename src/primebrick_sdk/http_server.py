@@ -179,7 +179,7 @@ _STATUS_REASONS = {
 class MicroserviceHttpServer:
     def __init__(self, server: asyncio.AbstractServer, port: int) -> None:
         self._server = server
-        sockets = server.sockets or []
+        sockets = getattr(server, "sockets", None) or []
         self.port = sockets[0].getsockname()[1] if sockets else port
 
     async def close(self) -> None:

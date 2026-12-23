@@ -24,7 +24,7 @@ import base64
 import os
 import re
 import weakref
-from typing import Callable
+from typing import Any, Callable
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -128,9 +128,9 @@ def encode_mesh_window(entries: dict[int, bytes]) -> str:
     return ext_json_dumps({"current_generation": current, "roots": roots})
 
 
-def _normalize_generation(value: object) -> int:
+def _normalize_generation(value: Any) -> int:
     try:
-        n = int(value)  # type: ignore[arg-type]
+        n = int(value)
     except (TypeError, ValueError):
         n = 0
     if n < 1:

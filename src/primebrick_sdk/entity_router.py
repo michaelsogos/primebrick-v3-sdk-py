@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Any, Awaitable, Callable, Protocol, runtime_checkable
 
-from .rpc_router import Error, RpcRoute, ValidationError, make_rpc_router
+from .rpc_router import Error, RpcMethod, RpcRoute, ValidationError, make_rpc_router
 
 ENTITY_ACTIONS = (
     "meta", "list", "export", "create", "duplicate", "bulkDelete", "bulkRestore",
@@ -360,7 +360,7 @@ def derive_actions(cfg: dict, registered: set) -> list[dict]:
         sentinel = next((p for p in perms if SENTINEL_RE.match(p)), None)
         # insertion order is byte contract — the reference spread lands
         # sentinel between permissions and enabled (entity-router.ts:630-635).
-        entry = {
+        entry: dict[str, Any] = {
             "op": op,
             "permissions": [p for p in perms if not SENTINEL_RE.match(p)],
         }
@@ -464,14 +464,14 @@ def make_entity_router(config: dict) -> Callable:
     registered: set = set()
     routes: list[RpcRoute] = []
 
-    def push(action: str, method: str, path: str, handler: Callable) -> None:
+    def push(action: str, method: RpcMethod, path: str, handler: Callable) -> None:
         perms = op_permissions(config, action)
         if perms is None:
             return
         registered.add(action)
         routes.append(RpcRoute(method, path, handler, auth="user", permissions=perms))
 
-    def push_with_body(action: str, method: str, path: str, handler: Callable, body_validator: Callable) -> None:
+    def push_with_body(action: str, method: RpcMethod, path: str, handler: Callable, body_validator: Callable) -> None:
         perms = op_permissions(config, action)
         if perms is None:
             return

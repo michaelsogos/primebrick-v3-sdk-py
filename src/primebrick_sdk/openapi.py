@@ -17,7 +17,7 @@ except ImportError:
     from primebrick_core.ext_json import dumps as ext_json_dumps
 
 PATH_VERB = {"get": "get", "post": "create", "put": "update", "patch": "patch", "delete": "delete"}
-AUTH_SECURITY = {
+AUTH_SECURITY: dict[str, list] = {
     "user": [{"bearerAuth": []}],
     "api_key": [{"apiKey": []}],
     "public": [],
@@ -40,8 +40,8 @@ def rpc_spec(routes: list[Any]) -> dict[str, Any]:
     paths: dict[str, Any] = {}
     for route in routes:
         oapi = getattr(route, "openapi", None) or (route.get("openapi") if isinstance(route, dict) else None)
-        method = getattr(route, "method", None) if not isinstance(route, dict) else route["method"]
-        path = getattr(route, "path", None) if not isinstance(route, dict) else route["path"]
+        method: str = getattr(route, "method") if not isinstance(route, dict) else route["method"]
+        path: str = getattr(route, "path") if not isinstance(route, dict) else route["path"]
         auth = getattr(route, "auth", "user") if not isinstance(route, dict) else route.get("auth", "user")
         body = getattr(route, "body", None) if not isinstance(route, dict) else route.get("body")
         streaming = getattr(route, "streaming", None) if not isinstance(route, dict) else route.get("streaming")
@@ -72,7 +72,7 @@ def rpc_spec(routes: list[Any]) -> dict[str, Any]:
         if parameters:
             op["parameters"] = parameters
         if body:
-            content = {"application/json": {}}
+            content: dict[str, Any] = {"application/json": {}}
             req_schema = (oapi or {}).get("requestSchema") or (oapi or {}).get("request_schema")
             if req_schema:
                 content = {"application/json": {"schema": req_schema}}
@@ -99,7 +99,7 @@ def entity_crud_spec(entity: str, *, ops: list[str], tag: str | None = None, lab
     tag = tag or f"{entity}s"
     label = label or entity
     base = f"/api/v1/entities/{entity}"
-    sec = [{"bearerAuth": []}, {"apiKey": []}]
+    sec: list = [{"bearerAuth": []}, {"apiKey": []}]
     paths: dict[str, Any] = {}
     op_set = set(ops)
     if "meta" in op_set:
@@ -109,7 +109,7 @@ def entity_crud_spec(entity: str, *, ops: list[str], tag: str | None = None, lab
             "responses": {"200": {"description": "Entity metadata"}},
         })
     if "list" in op_set:
-        response = {"description": f"{label} list"}
+        response: dict[str, Any] = {"description": f"{label} list"}
         if list_response:
             response["content"] = {"application/json": {"schema": list_response}}
         _put(paths, f"{base}/list", "get", tag, sec, {

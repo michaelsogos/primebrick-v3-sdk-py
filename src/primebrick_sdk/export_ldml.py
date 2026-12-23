@@ -194,7 +194,7 @@ def cached_parse_ldml(pattern: str, column_key: str) -> dict[str, Any]:
 
 def validate_ldml_for_column(
     parsed: dict[str, Any],
-    export_type: str,
+    export_type: Any,
     timezone_field: str | None,
     column_key: str,
 ) -> None:

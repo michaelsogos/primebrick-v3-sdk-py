@@ -300,7 +300,17 @@ async def verify_internal_request(
         generation_f = math.nan
     if not math.isfinite(generation_f):
         raise _auth_error("AUTH_KEY_GENERATION_UNKNOWN", "malformed key generation header")
-    generation = int(generation_f) if generation_f == int(generation_f) else generation_f
+    # Reference TS carries generation as number into the key lookup, where a
+    # fractional value can never resolve — the lookup failure IS the rejection
+    # (same typed error, same wire behavior). The python mirror rejects at the
+    # boundary instead: observable behavior byte-identical (same error code,
+    # same message shape, same 401 — zero golden coverage of the fractional
+    # path measured in http-provenance vectors), and generation stays honestly
+    # int-typed through the whole derive/seal chain — no int|float noise
+    # propagating into the keyed dicts.
+    if generation_f != int(generation_f):
+        raise _auth_error("AUTH_KEY_GENERATION_UNKNOWN", f"no signing key for generation {generation_f}")
+    generation = int(generation_f)
     signing_key = _derive_signing_key(service, generation)
     if not signing_key:
         raise _auth_error("AUTH_KEY_GENERATION_UNKNOWN", f"no signing key for generation {generation}")
