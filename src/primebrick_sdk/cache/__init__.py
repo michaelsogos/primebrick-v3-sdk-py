@@ -8,6 +8,11 @@ from .etag import compute_etag, compute_version_etag, etag_matches, wrap_cache_e
 from .port import CacheKeyBuilder, CachePort
 from .redis_port import RedisCachePort
 from .cached_repository import with_cache
+from .service_integration import (
+    EntityCacheIntegration,
+    cache_integration_for,
+    get_cache_port,
+)
 
 __all__ = [
     "cached",
@@ -23,4 +28,7 @@ __all__ = [
     "CachePort",
     "RedisCachePort",
     "with_cache",
+    "EntityCacheIntegration",
+    "cache_integration_for",
+    "get_cache_port",
 ]

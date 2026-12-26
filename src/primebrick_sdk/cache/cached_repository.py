@@ -21,9 +21,14 @@ Only single-row finders are cached — find_all/find_by_page NEVER
 
 from __future__ import annotations
 
-from .decorators import get_cache_key_property, get_entity_cache_ttl, is_entity_cached
-from .etag import wrap_cache_entry
+from .decorators import get_cache_key_property, is_entity_cached
 from .port import CacheKeyBuilder
+from .service_integration import (
+    conflict_error_code,
+    evict_cache_on_conflict,
+    invalidate_cache_prefix,
+    populate_cache_row,
+)
 
 __all__ = ["with_cache"]
 
@@ -56,32 +61,21 @@ def with_cache(repo, port, logger=None):
     # ─── reads ───────────────────────────────────────────────────────────
 
     def _populate_after_db(row, cls):
-        """Shared miss path — set fire-and-forget, never awaited, never
-        propagated (cached-repository.ts:157-167 verbatim semantics)."""
-        if not row:
-            return
-        try:
-            key = CacheKeyBuilder.for_row_from_meta(cls, row)
-            if key is None:
-                return  # non-entity-shaped row → skip cache silently
-            entry = wrap_cache_entry(row)
-            try:
-                port.set(key, entry, get_entity_cache_ttl(cls))
-            except Exception as e:
-                _warn(logger, f"[cache] set failed for {_entity_name(cls)}: {e}")
-        except Exception as e:
-            _warn(logger, f"[cache] key build failed for {_entity_name(cls)}: {e}")
+        """Shared miss path — the one implementation lives in
+        service_integration.populate_cache_row (cached-repository.ts:157-167
+        verbatim semantics), shared with the entity-service integration."""
+        populate_cache_row(cls, row, port, logger)
 
-    def find_by_id(cls, id_value, opts=None):
+    def find_by_id(cls, id_value, opts=None, **kwargs):
         if not is_entity_cached(cls):
-            return orig["find_by_id"](cls, id_value, opts)
-        row = orig["find_by_id"](cls, id_value, opts)
+            return orig["find_by_id"](cls, id_value, opts, **kwargs)
+        row = orig["find_by_id"](cls, id_value, opts, **kwargs)
         _populate_after_db(row, cls)
         return row
 
-    def find_by_uuid(cls, uuid_value, opts=None):
+    def find_by_uuid(cls, uuid_value, opts=None, **kwargs):
         if not is_entity_cached(cls):
-            return orig["find_by_uuid"](cls, uuid_value, opts)
+            return orig["find_by_uuid"](cls, uuid_value, opts, **kwargs)
         cache_key_prop = get_cache_key_property(cls)
         # pre-DB cache lookup ONLY when the cache key is the uuid property
         # (the input) — an explicit cache_key on another field degrades to
@@ -99,14 +93,14 @@ def with_cache(repo, port, logger=None):
                     return cached
             except Exception as e:
                 _warn(logger, f"[cache] get failed for {_entity_name(cls)} uuid={uuid_value}: {e}")
-        row = orig["find_by_uuid"](cls, uuid_value, opts)
+        row = orig["find_by_uuid"](cls, uuid_value, opts, **kwargs)
         _populate_after_db(row, cls)
         return row
 
-    def find(cls, fields=None, opts=None):
+    def find(cls, fields=None, opts=None, **kwargs):
         if not is_entity_cached(cls):
-            return orig["find"](cls, fields, opts)
-        row = orig["find"](cls, fields, opts)
+            return orig["find"](cls, fields, opts, **kwargs)
+        row = orig["find"](cls, fields, opts, **kwargs)
         _populate_after_db(row, cls)
         return row
 
@@ -115,10 +109,7 @@ def with_cache(repo, port, logger=None):
     def invalidate(cls):
         if not is_entity_cached(cls):
             return
-        try:
-            port.del_by_prefix(CacheKeyBuilder.for_entity(cls))
-        except Exception as e:
-            _warn(logger, f"[cache] invalidate failed for {_entity_name(cls)}: {e}")
+        invalidate_cache_prefix(cls, port, logger)
 
     def _wrap_write(name):
         fn = orig[name]
@@ -136,20 +127,11 @@ def with_cache(repo, port, logger=None):
                 # key delete when the match carries the uuid; prefix fallback
                 # otherwise. Best-effort, then rethrow
                 # (cached-repository.ts:223-242 verbatim).
-                code = (
-                    getattr(e, "code", None)
-                    or getattr(type(e), "code", None)
-                    or getattr(e, "sqlstate", None)
-                )
+                code = conflict_error_code(e)
                 if code in ("ERR01", "ERR03") and is_entity_cached(cls):
                     match = args[0] if args else None
-                    try:
-                        if isinstance(match, dict) and isinstance(match.get("uuid"), str):
-                            port.delete(f"{CacheKeyBuilder.for_entity(cls)}{match['uuid']}")
-                        else:
-                            port.del_by_prefix(CacheKeyBuilder.for_entity(cls))
-                    except Exception as cache_err:
-                        _warn(logger, f"[cache] conflict-evict failed for {_entity_name(cls)}: {cache_err}")
+                    uuid_value = match["uuid"] if isinstance(match, dict) and isinstance(match.get("uuid"), str) else None
+                    evict_cache_on_conflict(cls, uuid_value, port, logger)
                 raise
 
         return wrapped
