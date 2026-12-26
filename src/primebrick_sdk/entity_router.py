@@ -572,11 +572,28 @@ def make_entity_router(config: dict) -> Callable:
     push("get", "GET", f"{base}/:uuid", get_handler)
 
     def make_envelope_validator(validator_key: str):
+        # Mirror of entity-router.ts:880-893 — the derived invariants are the
+        # entity CONTRACT: the hand schema wins shape/coercion, never bypasses
+        # the meta-derived enforcement. Default with no hand schema: the full
+        # entity_field_validator (strict envelope + field rules). Both
+        # declared: hand schema validates shape, then assert_derived runs on
+        # the RAW wire entity. partial semantics on update, never on create.
+        partial = validator_key == "update_body"
+
         def validate(raw: Any) -> dict:
+            from .entity_field_validator import assert_derived_entity_fields, entity_field_validator
+
             custom = (config.get("schemas") or {}).get(validator_key)
-            validated = custom(raw) if custom else raw
+            meta = config.get("meta")
+            default_validator = entity_field_validator(meta, partial=partial) if (custom is None and meta) else None
+            validator = custom or default_validator
+            validated = validator(raw) if validator else raw
             if not isinstance(validated, dict) or "entity" not in validated:
                 raise ValidationError("Body must be the { entity } envelope")
+            if custom is not None and meta:
+                raw_entity = raw.get("entity") if isinstance(raw, dict) else None
+                if isinstance(raw_entity, dict) and not isinstance(raw_entity, list):
+                    assert_derived_entity_fields(meta, raw_entity, partial=partial)
             return validated
 
         return validate
