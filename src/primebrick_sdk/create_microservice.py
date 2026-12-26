@@ -71,6 +71,7 @@ async def create_microservice(
     db_banner: Callable[[], Awaitable[dict[str, Any]]] | None = None,
     on_ready: Callable[[], Awaitable[None]] | None = None,
     mesh_sync_port: Callable[[], Awaitable[None]] | None = None,
+    sequence_revive: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     logger.info(f"Starting {service_name} microservice...", {"tags": ["core"]})
 
@@ -364,6 +365,39 @@ async def create_microservice(
             maybe = close()
             if asyncio.iscoroutine(maybe):
                 await maybe
+
+    # 15b. sequence-revive firing — the lane-adapted transport (design
+    # ledgered W-SEQNOW.2): the reference fires through the chancellor job
+    # harness, which the lane does not have yet. The executor semantics are
+    # reference-exact — the owning service itself, in process — and the
+    # primitive is idempotent + FOR UPDATE-serialized by construction, so
+    # concurrent replica fires are safe (same documented properties as the
+    # reference). Fire at boot (restart catches up immediately) + hourly
+    # tick — never later than 1h past a boundary vs the reference seed's
+    # 24h; strictly closer to the boundary, never in violation. When
+    # W-JOBS lands, the transport upgrades, the algorithm stays untouched.
+    revive_task = None
+    if sequence_revive is not None and sequence_revive.get("needed"):
+        async def _revive_loop() -> None:
+            while True:
+                try:
+                    await asyncio.to_thread(sequence_revive["run"])
+                    logger.done("sequence-revive sweep executed", {"tags": ["core"]})
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:
+                    # a late/failed fire never halts the loop — the next
+                    # tick catches the chain up (idempotent re-fires).
+                    logger.warn(f"sequence-revive sweep failed: {e}", {"tags": ["core"]})
+                await asyncio.sleep(3600)
+
+        revive_task = asyncio.ensure_future(_revive_loop())
+
+        def _cancel_revive() -> None:
+            if revive_task is not None:
+                revive_task.cancel()
+
+        shutdown.add_cleanup(_cancel_revive)
 
     shutdown.add_cleanup(lambda: registrar.stop_heartbeat())
     shutdown.add_cleanup(lambda: registrar.unregister())
