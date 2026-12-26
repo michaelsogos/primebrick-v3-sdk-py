@@ -19,7 +19,14 @@ class RedisCachePort:
 
     def get(self, key: str):
         raw = self.redis.get(key)
-        return loads(raw) if raw else None
+        if not raw:
+            return None
+        # redis-py answers bytes; ext-json parses str — iterating bytes
+        # yields ints and the parser's char tests implode (empirical:
+        # "'in <string>' requires string as left operand, not int")
+        if isinstance(raw, (bytes, bytearray)):
+            raw = raw.decode("utf-8")
+        return loads(raw)
 
     def set(self, key: str, value, ttl: int | None = None) -> None:
         raw = dumps(wire_normalize(value))
