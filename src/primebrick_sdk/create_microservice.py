@@ -113,7 +113,16 @@ async def create_microservice(
         logger.error("Failed to load config (non-fatal — table may be empty)", {"tags": ["core"], "error": str(error)})
         raise
     nats_url = loader.require("nats_url")
-    service_base_url = loader.require("service_base_url")
+    # Advertise truth composition (mirror of the reference create-microservice.ts:763-774):
+    # the registered base_url is DEPLOYMENT truth, not service truth — two instances of
+    # the same service share the config row yet MUST advertise distinct reachable
+    # addresses. Derivation order:
+    #   (1) PRIMEBRICK_ADVERTISE_URL — orchestrator-injected deployment truth.
+    #       Boot-construction env, same sanctioned class as DATABASE_URL: the container
+    #       cannot learn its own reachable address from inside, so whoever created the
+    #       container declares it.
+    #   (2) the shared config row `service_base_url` (legacy static shape).
+    service_base_url = os.environ.get("PRIMEBRICK_ADVERTISE_URL") or loader.require("service_base_url")
     be_base_url = loader.require("be_base_url")
     http_port = int(loader.require("http_port"))
 
