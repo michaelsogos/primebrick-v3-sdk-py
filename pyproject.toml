@@ -1,0 +1,63 @@
+# primebrick-sdk — Python implementation of the Primebrick microservice SDK
+# (@primebrick/sdk mirror). Measured against primebrick-v3-fabric-spec golden
+# vectors, never assumed.
+
+[build-system]
+requires = ["setuptools==75.8.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "primebrick-sdk"
+version = "3.0.0"
+description = "Python implementation of the Primebrick microservice SDK (sdk mirror), conformant to primebrick-v3-fabric-spec"
+readme = "README.md"
+license = { text = "MIT" }
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Operating System :: OS Independent",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+
+requires-python = ">=3.13"
+# Fixed pins only — docs/ai/package-versioning.md.
+# nats-py==2.17.0: the fabric messaging substrate — capability-probed green
+# on all 10 contract-critical capabilities (R6 closure, probes/).
+dependencies = [
+    "nats-py==2.17.0",
+    # cryptography==51.0.1: hard transitive pin mirroring primebrick-core-py —
+    # service_registrar/shared_config import primebrick_core.fabric_crypto at
+    # module level, so the sdk test/runtime interpreter must carry it.
+    "cryptography==51.0.1",
+    # openpyxl==3.1.5 + et-xmlfile==2.0.0: ratified W16c export-engine
+    # dependency — xlsx template read/write conformance adapter, exact-pinned
+    # including its sole runtime transitive dependency.
+    "openpyxl==3.1.5",
+    "et-xmlfile==2.0.0",
+    # redis==8.2.1: the mesh-rendezvous client of the FLE boot wiring (W-FLE.3,
+    # admission pre-allocated by the lane notes) — uploaded 2026-12-14, 9 days
+    # at pin time, 7-day rule satisfied.
+    "redis==8.2.1",
+]
+
+[project.optional-dependencies]
+# mypy==1.18.1: the type gate of the enforcement chain (W19) — mature 1.x
+# line pinned exact; the gate runs through tools/check_types.py with a
+# shrinking-only baseline ledger, never bare mypy.
+dev = [
+    "mypy==1.18.1",
+]
+
+[project.urls]
+Homepage = "https://github.com/michaelsogos/primebrick-v3-sdk-py"
+Conformance = "https://github.com/michaelsogos/primebrick-v3-fabric-spec"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-dir]
+"" = "src"

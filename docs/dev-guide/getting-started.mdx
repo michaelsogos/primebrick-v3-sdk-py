@@ -1,0 +1,65 @@
+---
+title: Getting started
+description: What the Python SDK is for, how a brick consumes it, and where the executable example lives — the boilerplate you clone.
+---
+
+# Getting started
+
+`primebrick-sdk-py` is the platform runtime every Python brick boots on:
+boot orchestration, service registration, configuration, authentication,
+HTTP routing, OpenAPI serving, NATS wiring, health, graceful shutdown.
+You almost never consume it piecemeal — **the boilerplate brick is the
+consumption shape**: clone it, declare your entities and routes, and the
+SDK does the rest. The end-to-end journey lives in the microservices
+dev-guide (`python-brick-authoring`); this page is the map of what the SDK
+guarantees once your brick boots.
+
+## What a boot gives you
+
+One `create_microservice(...)` call sequences the whole startup — see
+[microservice anatomy](microservice-anatomy.mdx) for the fourteen stages.
+What exists when it completes:
+
+- **registration** — the brick is enrolled in the platform registry with
+  its entities, events, nav declaration and capabilities; heartbeats keep
+  it alive, and the brick re-registers automatically when the gateway
+  restarts.
+- **HTTP surface** — entity CRUD routes derived from your declarations,
+  served at `/api/v1/entities/<entity>/…`, plus `/api/v1/openapi.json`
+  generated from the same declaration: the spec can never drift from the
+  registered routes.
+- **configuration** — module config entries loaded from the database,
+  hot-reloaded on change notifications; boot-time env is a closed set,
+  everything else lives in config tables.
+- **authentication & authorization** — gateway-resolved identity, RBAC
+  permission checks per operation, MFA step-up, API-key channels: the
+  closed-set route factory chains them in the correct order by construction.
+- **health & degradation** — `/health` reports database, NATS and migration
+  truth; while migrations are degraded, domain traffic is walled to a typed
+  503 and the platform keeps serving liveness.
+- **graceful shutdown** — SIGTERM unregisters the brick from the registry,
+  stops heartbeats, closes the server: the platform observes the departure
+  in seconds, not at the next timeout.
+
+## The executable definition of "it works"
+
+The boilerplate clone carries two executable specs — they are the definition
+of done, not documentation:
+
+- the **construction spec** (`tests/` inside the brick) — registry shape,
+  service composition, entity meta, OpenAPI generation, run inside the dev
+  container;
+- the **citizenship spec** (workspace-level, parametric) — the brick measured
+  live: health, registration truth, heartbeat cadence, a full CRUD roundtrip
+  over HTTP, graceful shutdown with unregister.
+
+A brick that passes both is a platform citizen by measurement. When you
+extend the brick, the specs extend with it — they are how you prove you are
+still legal after every change.
+
+## Where the pieces are documented
+
+- boot sequencing detail → [microservice anatomy](microservice-anatomy.mdx)
+- entity authoring vocabulary → the DAL dev-guide (`entities` page)
+- the end-to-end authoring journey → the microservices dev-guide
+  (`python-brick-authoring` page)
