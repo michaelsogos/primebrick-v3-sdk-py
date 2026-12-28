@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "primebrick-sdk"
-version = "3.0.0"
+version = "3.0.1"
 description = "Python implementation of the Primebrick microservice SDK (sdk mirror), conformant to primebrick-v3-fabric-spec"
 readme = "README.md"
 license = { text = "MIT" }
