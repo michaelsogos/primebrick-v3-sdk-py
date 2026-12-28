@@ -1,0 +1,50 @@
+---
+title: Microservice anatomy
+description: The fourteen boot stages of create_microservice — what runs in what order, what each stage guarantees, and which failures wall the boot.
+---
+
+# Microservice anatomy
+
+`create_microservice(options)` is the single entry point every Python brick
+boots through. It sequences fifteen wired stages — env, DAL, migrations,
+config, auth, vault, NATS, health, routes, degradation, listen, recovery,
+registration. The order is contractual: conformance vectors measure it
+byte-for-byte, so a brick author can rely on what exists at each point.
+
+## The stage sequence
+
+| # | stage | what it guarantees when it completes |
+|---|---|---|
+| 1 | **closed-set env preflight** | the process env matches the declared closed set — an undeclared variable or a missing required one fails the boot before any side effect |
+| 2 | **DAL init** | the database gateway is up: pool, type parsers, search_path — the first boot side effect |
+| 3 | **migration step** | pending patches applied (or degradation computed) before ANY config table read — config never reads a schema that is behind |
+| 4 | **module configuration** | config entries loaded from the database into the service config holder |
+| 5 | **auth settings** | the authentication chain is configured — gateway-resolved identity, no local user passwords |
+| 6 | **vault boot refresh** | key material refresh attempted — tolerant by construction: absence must not wall the boot; sealing fails closed at first traffic instead |
+| 7 | **NATS connect** | the event bus connection is live; rotation-hint subscriptions (vault, mesh) and the entity-events emission wiring attach here — a wiring failure never walls the boot, emission retries honestly |
+| 8 | **shared config** | platform-wide shared configuration loaded best-effort; the redis singleton wires here |
+| 9 | **health assembly** | the health endpoint starts answering the truth: database check, NATS check, migration state |
+| 10 | **route composition** | routers composed ALWAYS — entity routes, RPC routes, module assets — so the factory-brand invariant holds at construction for every boot |
+| 11 | **degraded gate** | while migrations are degraded, domain traffic is walled to a typed 503 problem+json; liveness and health keep serving |
+| 12 | **HTTP listen** | the socket opens before registration — the backend may fetch the OpenAPI document at once |
+| 13 | **migration recovery inside the heartbeat health path** | the heartbeat health path carries migration remediation: a degraded boot unlatches itself when the cause heals |
+| 14 | **registration** | the brick enrolls in the service registry — endpoints carry auto-declared entities, events, nav and capabilities; heartbeats start |
+| 15 | **graceful shutdown** | the cleanup chain is armed from boot: heartbeat stop, unregister, server close run in parallel on SIGTERM, exit code propagates |
+
+After stage 14 the brick is a platform citizen: visible in the frontend
+launcher, routable through the gateway, measured by its own specs.
+
+## Shutdown is part of the contract
+
+SIGTERM triggers the cleanup chain in reverse spirit: heartbeat stop →
+unregister → server close. The platform observes the departure in the
+registry within seconds — a brick that disappears without unregistering is
+indistinguishable from a crashed one, and the registry tells the difference.
+
+## What a brick author wires in `on_ready`
+
+Domain wiring — NATS subscribers, cron jobs, config-holder initialization —
+belongs in the `on_ready(ctx)` hook, never before it: at that point database,
+config, auth, NATS and registration all exist. Anything you need earlier is
+a design smell worth interrogating — the stage table above is the answer to
+"why is X not available yet": it is later in the sequence by contract.
