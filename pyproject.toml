@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "primebrick-sdk"
-version = "3.0.0"
+version = "3.0.1"
 description = "Python implementation of the Primebrick microservice SDK (sdk mirror), conformant to primebrick-v3-fabric-spec"
 readme = "README.md"
 license = { text = "MIT" }
@@ -28,6 +28,8 @@ requires-python = ">=3.13"
 # nats-py==2.17.0: the fabric messaging substrate — capability-probed green
 # on all 10 contract-critical capabilities (R6 closure, probes/).
 dependencies = [
+    "primebrick-core==3.0.1",
+    "primebrick-dal==3.0.1",
     "nats-py==2.17.0",
     # cryptography==51.0.1: hard transitive pin mirroring primebrick-core-py —
     # service_registrar/shared_config import primebrick_core.fabric_crypto at
