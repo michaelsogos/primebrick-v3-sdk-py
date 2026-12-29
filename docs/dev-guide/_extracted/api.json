@@ -1,0 +1,1969 @@
+{
+  "extractor": "tools/extract_api_docs.py — stdlib inspect runtime introspection",
+  "package": "primebrick-sdk",
+  "version": "0.1.0",
+  "modules": [
+    {
+      "name": "primebrick_sdk",
+      "docstring": "primebrick-sdk — python port of the Primebrick microservice SDK contracts.",
+      "symbols": []
+    },
+    {
+      "name": "primebrick_sdk.api_key",
+      "docstring": "API key verification — machine-to-machine auth with RBAC. Python port of\nthe reference contract measured by golden/route-apikey-auth.\n\nAPI keys are first-class auth credentials mapped to permissions. Keys are\nnever stored in plaintext: lookup is by SHA-256 hex of the presented key.\n\nHeader contract:\n  - `Authorization: ApiKey <key>`\n  - `Authorization: Bearer <key>` — ONLY when the key starts with \"pbk_\"\n\nOrdered taxonomy (the order IS the contract):\n  missing header / wrong format / empty  → AUTH_API_KEY_MISSING\n  unknown hash                           → AUTH_API_KEY_INVALID\n  is_active false                        → AUTH_API_KEY_INACTIVE\n  expires_at in the past                 → AUTH_API_KEY_EXPIRED",
+      "symbols": [
+        {
+          "name": "ApiKeyPort",
+          "kind": "class",
+          "signature": "(*args, **kwargs)",
+          "docstring": "Port for looking up API keys by hash — fixture-injected in the\nconformance harness; the NATS/Redis transport behind it is a different\nlane, never this module's concern.",
+          "members": [
+            {
+              "name": "find_by_hash",
+              "kind": "method",
+              "signature": "(self, hash: 'str') -> 'Mapping[str, Any] | None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "hash_api_key",
+          "kind": "function",
+          "signature": "(key: 'str') -> 'str'",
+          "docstring": "SHA-256 hex of the key — stdlib hashlib, exactly the reference semantics.",
+          "members": []
+        },
+        {
+          "name": "verify_api_key",
+          "kind": "function",
+          "signature": "(headers: 'Mapping[str, str]', api_key_port: 'ApiKeyPort') -> 'dict[str, Any]'",
+          "docstring": "Verify an API key from headers and return the resolved user — snake_case\ninside the python implementation, exactly like the gateway-resolved user.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.auth_config",
+      "docstring": "Cached auth configuration loader — python port of the fabric\nauth-gateway-identity contract (boot step 4).\n\nSame module-level cache semantics as the TS reference: the port is injected\nonce at startup, the config is loaded once into memory and reused on the hot\npath with zero config-store hits. The error strings ARE the contract — the\ngolden vectors pin them verbatim.",
+      "symbols": [
+        {
+          "name": "AuthConfigPort",
+          "kind": "class",
+          "signature": "(*args, **kwargs)",
+          "docstring": "Port for loading auth configuration — microservices implement it\nreading their own config table via the ConfigLoader.",
+          "members": [
+            {
+              "name": "load",
+              "kind": "method",
+              "signature": "(self) -> 'Awaitable[dict[str, Any]]'",
+              "docstring": "Load the auth configuration object."
+            }
+          ]
+        },
+        {
+          "name": "get_auth_config",
+          "kind": "function",
+          "signature": "() -> 'dict[str, Any]'",
+          "docstring": "The cached config — throws if not loaded yet. Never touches the store.",
+          "members": []
+        },
+        {
+          "name": "get_loaded_auth_config",
+          "kind": "function",
+          "signature": "() -> 'dict[str, Any] | None'",
+          "docstring": "The cached config or None — never throws.",
+          "members": []
+        },
+        {
+          "name": "init_auth_config",
+          "kind": "function",
+          "signature": "(port: 'AuthConfigPort') -> 'None'",
+          "docstring": "Initialize the auth config with a port implementation — once at startup.",
+          "members": []
+        },
+        {
+          "name": "invalidate_auth_config",
+          "kind": "function",
+          "signature": "() -> 'None'",
+          "docstring": "Drop the cache — the next read throws until load_auth_config() runs.",
+          "members": []
+        },
+        {
+          "name": "load_auth_config",
+          "kind": "function",
+          "signature": "() -> 'dict[str, Any]'",
+          "docstring": "Load auth config from the port into the in-memory cache. Throws if the\nport is not initialized or the store is unreachable.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.auth_user_serializer",
+      "docstring": "AuthUser serialization/deserialization for GATEWAY-RESOLVED mode —\npython port of the fabric auth-gateway-identity contract.\n\nThe BE (STANDALONE mode) resolves the full AuthUser and serializes it into\nheaders; microservices deserialize it back with zero DB access. The header\nwire format — exact names, join separators, presence/absence rules, boolean\nencoding — IS the polyglot contract measured by the golden vectors.\n\nAnti-spoofing honesty: no secret rides these headers. Provenance is\nproof-of-possession verified at the transport edge — a different surface.\n\nUser objects are plain dicts with snake_case keys (is_admin/is_system) —\nthe pythonic internal representation; the contract projection onto the\ngolden shape is the harness's concern, never the implementation's.\n`permissions` is an insertion-ordered duplicate-free list — the join order\non the wire is contract, and python sets do not preserve it.",
+      "symbols": [
+        {
+          "name": "deserialize_auth_user_from_headers",
+          "kind": "function",
+          "signature": "(headers: 'Mapping[str, str]', config: 'Mapping[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "Deserialize a user from headers — microservice side, GATEWAY-RESOLVED.\nMissing headers decode to empty strings/empty lists/False flags/None —\nnever an exception here; the empty-identity rejection lives in the\nverification step. `headers` keys are matched exactly — framework\nadapters lowercase HTTP header names before they reach this unit.",
+          "members": []
+        },
+        {
+          "name": "serialize_auth_user_to_headers",
+          "kind": "function",
+          "signature": "(user: 'Mapping[str, Any]', config: 'Mapping[str, Any]') -> 'dict[str, str]'",
+          "docstring": "Serialize a fully resolved user into a headers object for forwarding\nto microservices. Presence rules are contract: id/roles/idp_code/\npermissions/is_admin/is_system are ALWAYS emitted (empty string when\nempty); optional null/absent fields produce NO header, never an\nempty-string one. Booleans ride as the exact strings \"true\"/\"false\".",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.auth_verify",
+      "docstring": "Gateway-resolved auth verification — python port of the fabric\nauth-gateway-identity contract.\n\nDeserializes the pre-resolved user from headers. Anti-spoofing is NOT a\ntransmitted secret: provenance is the transport-edge proof-of-possession\n(sealed envelope on NATS, signed proof on HTTP) verified before this chain\nruns — there is no secret to verify here. What this unit enforces: an\nabsent identity is an authentication failure, never a confused-deputy\nempty user flowing downstream.",
+      "symbols": [
+        {
+          "name": "AuthError",
+          "kind": "class",
+          "signature": "(internal_code: 'str', message: 'str') -> 'None'",
+          "docstring": "Auth failure carrying the machine-readable internal code — the code\nis contract exactly like the message.",
+          "members": []
+        },
+        {
+          "name": "verify_auth_gateway_resolved",
+          "kind": "function",
+          "signature": "(headers: 'Mapping[str, str]', config: 'Mapping[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "Verify auth in GATEWAY-RESOLVED mode (microservices). No ports needed.\nA completely absent identity is a 401 authentication failure — the empty\nuser must never flow downstream as a confused deputy.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache",
+      "docstring": "primebrick_sdk.cache — the cache plane: best-effort Redis caching for\nsingle-row entity reads, owned by the sdk exactly like the reference\n(primebrick-v3-sdk/src/cache/) — the DAL is never involved.",
+      "symbols": []
+    },
+    {
+      "name": "primebrick_sdk.cache.cached_repository",
+      "docstring": "with_cache — python port of primebrick-v3-sdk cached-repository.ts, the\nhigher-order wrapper adding best-effort Redis caching to a DAL Repository.\nMirror discipline: the behavior contract is ported byte-exact; the text of\nthe reference docstring below is the authoritative semantics.\n\nContract (critical, cached-repository.ts:13-41):\n 1. Writes go to the DB first, always. Cache invalidation happens after a\n    successful DB write, swallowing Redis errors as warn — the caller never\n    sees a cache error.\n 2. Reads fall through on any cache failure — port.get throws → warn + DB;\n    miss → DB; port.set after a miss is fire-and-forget.\n 3. The cache key derives from the RESULT ROW. find_by_uuid can try the\n    cache before the DB (the input IS the uuid) when the key property is\n    uuid; find_by_id/find always go DB-first.\n\nOnly entities marked @cached are cached; other entities pass through.\nOnly single-row finders are cached — find_all/find_by_page NEVER\n(high-cardinality keys, memory bomb risk, stale-on-write window).\n`add` never invalidates: an INSERT creates a row that was never cached.",
+      "symbols": [
+        {
+          "name": "with_cache",
+          "kind": "function",
+          "signature": "(repo, port, logger=None)",
+          "docstring": "Wrap a Repository with best-effort Redis caching. Returns the same\ninstance with the single-row finders and the write methods overridden\n(monkeypatch mirror — the reference rebinds repo methods in place).",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.decorators",
+      "docstring": "cache decorators — python port of primebrick-v3-sdk cache-decorators.ts.\n\n`@cached(ttl)` marks an entity class cacheable (ttl in milliseconds, positive\nor absent — no-expiry means immutable data only, there is NO default). The\nfacts live in a class-keyed weak map exactly like the reference WeakMap:\nthe DAL is never involved, the sdk owns the whole plane.",
+      "symbols": [
+        {
+          "name": "cache_key",
+          "kind": "function",
+          "signature": "(prop_name: 'str')",
+          "docstring": "Mirror of @CacheKey() — python has no property decorators on plain\nattributes, so the fact is declared explicitly:\n`cache_key(\"code\")(MyEntity)` after the class body, or as a class\ndecorator. Rare by design — the uuid is the default key.",
+          "members": []
+        },
+        {
+          "name": "cached",
+          "kind": "function",
+          "signature": "(ttl: 'int | None' = None)",
+          "docstring": "Mirror of @Cached(ttl?) — ttl in milliseconds; ttl <= 0 is a\nconstruction error (cache-decorators.ts:53-58).",
+          "members": []
+        },
+        {
+          "name": "get_cache_key_property",
+          "kind": "function",
+          "signature": "(ctor) -> 'str | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "get_entity_cache_ttl",
+          "kind": "function",
+          "signature": "(ctor) -> 'int | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "is_entity_cached",
+          "kind": "function",
+          "signature": "(ctor) -> 'bool'",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.etag",
+      "docstring": "etag — python port of primebrick-v3-sdk etag.ts: the content hash riding\nevery cache entry. Shape is contract: the first 16 hex chars of the sha256\nover the ext-json serialization, double-quoted.",
+      "symbols": [
+        {
+          "name": "compute_etag",
+          "kind": "function",
+          "signature": "(value) -> 'str'",
+          "docstring": "Mirror of computeETag — `\"` + sha256hex(extJsonStringify(value))[0:16] + `\"`.",
+          "members": []
+        },
+        {
+          "name": "compute_version_etag",
+          "kind": "function",
+          "signature": "(version) -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "etag_matches",
+          "kind": "function",
+          "signature": "(request_etag: 'str | None', cached_etag: 'str') -> 'bool'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "wrap_cache_entry",
+          "kind": "function",
+          "signature": "(data, etag: 'str | None' = None) -> 'dict'",
+          "docstring": "Mirror of wrapCacheEntry — {data, etag, cached_at milliseconds}.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.port",
+      "docstring": "cache port — python port of primebrick-v3-sdk cache-port.ts: the CachePort\nabstraction surface plus the CacheKeyBuilder. Key format is contract:\n`dal:<table>:` prefix per entity, the row key from @cache_key prop, else\nrow.uuid, else the @Key column — null for non-entity-shaped rows, a throw\nonly when the class carries no key source at all.",
+      "symbols": [
+        {
+          "name": "CacheKeyBuilder",
+          "kind": "class",
+          "signature": "()",
+          "docstring": "Mirror of cache-port.ts CacheKeyBuilder — the key identity is derived\nfrom the RESULT ROW, never from the finder input.",
+          "members": [
+            {
+              "name": "for_entity",
+              "kind": "method",
+              "signature": "(cls) -> 'str'",
+              "docstring": ""
+            },
+            {
+              "name": "for_row_from_meta",
+              "kind": "method",
+              "signature": "(cls, row) -> 'str | None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "CachePort",
+          "kind": "class",
+          "signature": "(*args, **kwargs)",
+          "docstring": "Base class for protocol classes.\n\nProtocol classes are defined as::\n\n    class Proto(Protocol):\n        def meth(self) -> int:\n            ...\n\nSuch classes are primarily used with static type checkers that recognize\nstructural subtyping (static duck-typing).\n\nFor example::\n\n    class C:\n        def meth(self) -> int:\n            return 0\n\n    def func(x: Proto) -> int:\n        return x.meth()\n\n    func(C())  # Passes static type check\n\nSee PEP 544 for details. Protocol classes decorated with\n@typing.runtime_checkable act as simple-minded runtime protocols that check\nonly the presence of given attributes, ignoring their type signatures.\nProtocol classes can be generic, they are defined as::\n\n    class GenProto[T](Protocol):\n        def meth(self) -> T:\n            ...",
+          "members": [
+            {
+              "name": "del_by_prefix",
+              "kind": "method",
+              "signature": "(self, prefix: 'str') -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "delete",
+              "kind": "method",
+              "signature": "(self, key: 'str') -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "get",
+              "kind": "method",
+              "signature": "(self, key: 'str') -> 'Any'",
+              "docstring": ""
+            },
+            {
+              "name": "ping",
+              "kind": "method",
+              "signature": "(self) -> 'bool'",
+              "docstring": ""
+            },
+            {
+              "name": "set",
+              "kind": "method",
+              "signature": "(self, key: 'str', value: 'Any', ttl: 'int | None' = None) -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "set_if_absent",
+              "kind": "method",
+              "signature": "(self, key: 'str', value: 'Any', ttl: 'int') -> 'bool'",
+              "docstring": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.redis_port",
+      "docstring": "RedisCachePort — python port of primebrick-v3-sdk redis-cache-port.ts.\next-json value serialization, SET PX ttl in milliseconds, del_by_prefix as\nSCAN MATCH batched delete. The port owns no error policy — failures raise\nto the wrapper, whose warns are the contract surface.",
+      "symbols": [
+        {
+          "name": "RedisCachePort",
+          "kind": "class",
+          "signature": "(redis)",
+          "docstring": "",
+          "members": [
+            {
+              "name": "del_by_prefix",
+              "kind": "method",
+              "signature": "(self, prefix: 'str') -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "delete",
+              "kind": "method",
+              "signature": "(self, key: 'str') -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "get",
+              "kind": "method",
+              "signature": "(self, key: 'str')",
+              "docstring": ""
+            },
+            {
+              "name": "ping",
+              "kind": "method",
+              "signature": "(self) -> 'bool'",
+              "docstring": ""
+            },
+            {
+              "name": "set",
+              "kind": "method",
+              "signature": "(self, key: 'str', value, ttl: 'int | None' = None) -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "set_if_absent",
+              "kind": "method",
+              "signature": "(self, key: 'str', value, ttl: 'int') -> 'bool'",
+              "docstring": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.service_integration",
+      "docstring": "service integration — the cache plane inside the python entity service.\n\nWhy this module exists (the python architectural divergence, ledgered in\narch-polyglot-python-microservices.md W-CACHE.2): the TS reference never\nintegrates the cache inside the entity service — it wraps the Repository\nthe service reads through (withCache at the dal gateway), because the TS\nservice composes its reads BY CALLING the repository finders. The python\nservice composes inline instead (fused SQL in entity_service.get/list —\nthe architecture the python lane owns) — there is no repository seam for\nthe reads to flow through. The cache participation therefore enters the\nservice the way every behavioral plane enters it: construction-injected\nport, exactly like fle_custody and event_port. The DAL never imports this\nmodule — the composition wires it (sdk/brick side), the service consumes\nthe small adapter protocol and nothing else.\n\nThe semantics are NOT reimplemented here: populate/invalidate/conflict-evict\nare the same operations the with_cache wrapper performs, sharing the one\nimplementation so the byte-exact oracle contract (golden/cache-runtime,\n8/8) binds both consumers identically.\n\n  - populate: after a single-row read composes — fire-and-forget set,\n    key derived from the RESULT ROW, entry pre-decrypt (the caller wires\n    the call before the decrypt edge — ciphertext at rest in redis, never\n    plaintext);\n  - invalidate: after a successful write — prefix delete, redis errors\n    swallowed as warn, the caller never sees a cache failure;\n  - conflict-evict: a failed guarded write (ERR01/ERR03) proves the cached\n    row stale — surgical single-key delete when the uuid is known, prefix\n    fallback otherwise; best-effort, then the original exception rethrows.",
+      "symbols": [
+        {
+          "name": "EntityCacheIntegration",
+          "kind": "class",
+          "signature": "(cls, port, logger=None)",
+          "docstring": "The construction-injected cache port the entity service consumes.\nCarries only runtime facts — the class-keyed decoration facts (cached?\nttl?) are resolved at factory time and never re-consulted; the runtime\noperations need the row alone. Method semantics are the shared primitives\nabove — the same operations the with_cache wrapper performs.",
+          "members": [
+            {
+              "name": "conflict_evict",
+              "kind": "method",
+              "signature": "(self, exc, uuid_value=None) -> 'None'",
+              "docstring": "The failed-guarded-write self-heal — evicts only when the exception\ncarries the conflict vocabulary; any other exception passes through\nuntouched. Never raises."
+            },
+            {
+              "name": "invalidate",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "populate",
+              "kind": "method",
+              "signature": "(self, row) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "cache_integration_for",
+          "kind": "function",
+          "signature": "(cls, logger=None)",
+          "docstring": "The composition-time factory — the brick author's wiring line:\n`cache_integration=cache_integration_for(TestItemEntity)` inside the\nmake_entity_service composition, exactly like fle_custody=mesh_custody().\n\nReturns None — zero-cost absence, the service never changes behavior —\nwhen the entity class was never marked @cached (the OPT-IN ratified\ncontract: undecorated entities pass through untouched) or when redis\nwas never wired in the process (best-effort degradation).",
+          "members": []
+        },
+        {
+          "name": "get_cache_port",
+          "kind": "function",
+          "signature": "()",
+          "docstring": "The process cache port — a RedisCachePort over the one redis client\nsingleton (redis_client.py: the cache plane consumes the same client the\nmesh rendezvous uses, never a second connection). None when redis was\nnever wired in this process — the cache is a feature, not a requirement:\nevery consumer degrades to pass-through. Memoized per client identity —\na client swap (tests) rewraps, an absent client costs one attribute read.",
+          "members": []
+        },
+        {
+          "name": "invalidate_cache_prefix",
+          "kind": "function",
+          "signature": "(cls, port, logger=None) -> 'None'",
+          "docstring": "The post-write prefix invalidation — best-effort, warn-only failure\n(cached-repository.ts:113-121 verbatim semantics).",
+          "members": []
+        },
+        {
+          "name": "populate_cache_row",
+          "kind": "function",
+          "signature": "(cls, row, port, logger=None) -> 'None'",
+          "docstring": "The miss-path populate — fire-and-forget semantics of\ncached-repository.ts:157-167: set errors land in the warns channel,\nnever in the caller. Non-entity-shaped rows skip silently.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.cache.wire_normalize",
+      "docstring": "wire normalization — the python answer to a real divergence: TS\nextJsonStringify serializes Date natively, python ext-json is strict\n(ext_json.py:148 raises on datetime) and python rows carry driver-native\ntypes (datetime for timestamptz, UUID objects, Decimal for numeric). The\ncache round trip must serialize what the row carries; normalization mirrors\nthe TS degradation contract exactly — a datetime enters the cache as its\nISO-8601 string and comes back a string on hits (golden evidence:\ncache-runtime hit cases project created_at as plain strings, never tagged\ninstants).",
+      "symbols": [
+        {
+          "name": "js_iso",
+          "kind": "function",
+          "signature": "(value: 'datetime') -> 'str'",
+          "docstring": "Mirror of JS Date.toISOString() — millisecond precision, Zulu suffix:\n`2026-03-15T10:00:00.000Z`. Naive datetimes are read as UTC (the pg wire\ncarries timestamptz tz-aware; a naive value is already a contract drift\nand UTC is the honest reading).",
+          "members": []
+        },
+        {
+          "name": "wire_normalize",
+          "kind": "function",
+          "signature": "(value)",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.config_loader",
+      "docstring": "ConfigLoader — python port of the fabric config-resolution contract.\n\nContract measured by primebrick-v3-fabric-spec golden/config-resolution:\nload once at startup into an in-memory cache, get() on the hot path with\nzero DB hits, fail-closed vocabulary identical to the TS reference — the\nerror strings ARE the contract. The repository port is injected: the loader\nnever knows which DAL backs it.",
+      "symbols": [
+        {
+          "name": "ConfigLoader",
+          "kind": "class",
+          "signature": "(repo: 'ConfigRepositoryPort') -> 'None'",
+          "docstring": "Dictionary-style config loader backed by a config table.\n\nLoad once at startup → cache in memory → get(key) on hot path.\ninvalidate() forces a reload on next load() — the unit-level semantic\nthe config.changed hot-reload builds on.",
+          "members": [
+            {
+              "name": "get",
+              "kind": "method",
+              "signature": "(self, key: 'str') -> 'str | None'",
+              "docstring": "Config value from cache — None if key missing or value null.\nThrows if load() has not been called."
+            },
+            {
+              "name": "get_all",
+              "kind": "method",
+              "signature": "(self) -> 'dict[str, str | None]'",
+              "docstring": "All config as a plain dict — null values preserved."
+            },
+            {
+              "name": "get_typed",
+              "kind": "method",
+              "signature": "(self, key: 'str', converter: 'Callable[[str], Any]') -> 'Any'",
+              "docstring": "Typed config value via converter — None if the key is missing."
+            },
+            {
+              "name": "invalidate",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": "Drop the cache — the next read throws until load() runs again."
+            },
+            {
+              "name": "load",
+              "kind": "method",
+              "signature": "(self) -> 'dict[str, str | None]'",
+              "docstring": "Load all config rows into the in-memory cache. Throws if the\nrepository is unreachable — callers decide whether boot survives."
+            },
+            {
+              "name": "require",
+              "kind": "method",
+              "signature": "(self, key: 'str') -> 'str'",
+              "docstring": "Config value, throwing if missing, null or empty."
+            },
+            {
+              "name": "require_typed",
+              "kind": "method",
+              "signature": "(self, key: 'str', converter: 'Callable[[str], Any]') -> 'Any'",
+              "docstring": "Typed config value, throwing if missing."
+            }
+          ]
+        },
+        {
+          "name": "ConfigRepositoryPort",
+          "kind": "class",
+          "signature": "(*args, **kwargs)",
+          "docstring": "Minimal port for reading config rows — same shape as the TS contract.",
+          "members": [
+            {
+              "name": "find_all",
+              "kind": "method",
+              "signature": "(self) -> 'list[dict[str, Any]]'",
+              "docstring": "Return all config rows as {\"key\": ..., \"value\": str | None}."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.entity_field_validator",
+      "docstring": "entity_field_validator — the server-side twin of the FE form schema\n(python port of primebrick-v3-sdk/src/http/entity-field-validator.ts).\n\n`entity_field_validator(meta)` validates the `{entity, translations?}` write\nenvelope strictly and runs `check_entity_fields` (core) on the entity — the\nSAME predicates the form binds into zod. Enforcement by default: the entity\nrouter wires this as the create/update body validator whenever the caller\ndeclares `meta` and passes no explicit schema — meta-declared field rules\nare enforced server-side without per-service wiring. A hand schema still\nwins shape — but `assert_derived_entity_fields` is the entity CONTRACT:\nit can never be bypassed by declaring an explicit schema, and runs on the\nRAW wire entity (the predicate reads wire values, never coerced ones).",
+      "symbols": [
+        {
+          "name": "assert_derived_entity_fields",
+          "kind": "function",
+          "signature": "(meta: 'Mapping[str, Any]', entity: 'Mapping[str, Any]', *, partial: 'bool' = False) -> 'None'",
+          "docstring": "Derived field rules ONLY — the composable companion for routers whose\ncaller declares BOTH meta and a hand schema. Runs on the RAW wire entity:\nthe predicate reads wire values, never coerced ones. Throws\nValidationError on any issue (entity-field-validator.ts:76-86 verbatim).",
+          "members": []
+        },
+        {
+          "name": "entity_field_validator",
+          "kind": "function",
+          "signature": "(meta: 'Mapping[str, Any]', *, partial: 'bool' = False) -> 'Callable[[Any], dict]'",
+          "docstring": "Mirror of entityFieldValidator(meta, opts) — strict envelope shape,\nderived field rules, ValidationError carrying the typed issues array\nin extra (the wire contract the FE error surface consumes).",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.entity_meta",
+      "docstring": "entity_meta.py — the test_item entity-meta derivation chain (W1.3b).\n\nThe hand-transcribed literal is dead. What the testees serve is now COMPUTED\nthrough the same machinery chain the TS reference runs:\n\n    authored UX fragment + entity declaration\n      -> with_column_constraints   (the merge — primebrick-dal meta machinery)\n      -> assemble_meta             (display_name / collaboration / actions —\n                                    the entity-router serving assembly)\n      -> undefined-key stripping   (what JSON.stringify does to `undefined`\n                                    values the merge carries — the served wire\n                                    never shows them)\n\nThe inputs are declaration-as-data mirrors of the TS brick sources — exactly\nwhat a python brick author would write, never the merged output:\n\n  * TEST_ITEM_ENTITY_DECL mirrors boilerplate `test_item_entity.ts` in the\n    dal-py declaration vocabulary — Deletable(Auditable(EntityBase)) mixin\n    chain first (decorator registration order: audit columns, then deletable,\n    then the class body), @Ref(\"user_profile\") on the audit actors, the uuid\n    @Key with its uuidv7() pin, name @Unique length-bound varchar.\n  * TEST_ITEM_AUTHORED mirrors `test-item.meta.ts` — the three domain column\n    rows plus table defaults, nothing else.\n  * TEST_ITEM_ROUTER_CONFIG mirrors `entities-route.ts` — read/write sentinel\n    permissions the brick declares on the router.\n\nByte proof: the conformance surfaces (entity-meta, http-crud) measure the\nserved bytes — they must not move by a single byte.",
+      "symbols": [
+        {
+          "name": "derive_entity_meta",
+          "kind": "function",
+          "signature": "(authored: 'dict', entity_decl, router_config: 'dict') -> 'dict'",
+          "docstring": "The full derivation chain — (authored fragment, entity declaration,\nrouter declaration) -> the served entity meta. This is what a python brick\ncomposes; the router consumes the result, never a hand-transcribed copy.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.entity_router",
+      "docstring": "entity_router — port of primebrick-v3-sdk src/http/entity-router.ts (CRUD core).\n\nThe entity lifecycle contract: bracket-notation query parsing, the { entity }\nenvelope, version-guarded writes with first-class reasons, permission-derived\nroute registration, meta assembly with derived actions. Construction-time\nfail-fast on invalid declarations — a misconfigured entity router never\nexists at runtime.",
+      "symbols": [
+        {
+          "name": "EntityServiceLike",
+          "kind": "class",
+          "signature": "(*args, **kwargs)",
+          "docstring": "python mirror of the TS `EntityServiceLike` contract (entity-router.ts:71)\n— the structural shape every entity service implements. Required members\nmirror the standard entity core (list/get/create/update/delete/restore) —\nthe surface the canonical boilerplate service implements today. Capability\nplanes (purge/duplicate/bulk/stream/audit-actors) stay outside the required\nprotocol in W-TYPES.1: they arrive with the library planes, and the router\nregisters their routes only when the methods exist (derived, never declared).\nCapability attributes (`auditable`/`clonable`/`table_name`/`dict_facet`/\n`relation_facet`) are plain optional attributes on the service object —\nthe TS `Derived, never declared` facets.",
+          "members": [
+            {
+              "name": "create",
+              "kind": "method",
+              "signature": "(self, body: 'dict') -> 'Awaitable[Any]'",
+              "docstring": ""
+            },
+            {
+              "name": "delete",
+              "kind": "method",
+              "signature": "(self, uuid: 'str', version: 'int', reasons: 'dict | None' = None) -> 'Awaitable[Any]'",
+              "docstring": ""
+            },
+            {
+              "name": "get",
+              "kind": "method",
+              "signature": "(self, uuid: 'str') -> 'Awaitable[Any]'",
+              "docstring": ""
+            },
+            {
+              "name": "list",
+              "kind": "method",
+              "signature": "(self, query: 'dict') -> 'Awaitable[Any]'",
+              "docstring": ""
+            },
+            {
+              "name": "restore",
+              "kind": "method",
+              "signature": "(self, uuid: 'str', version: 'int', reasons: 'dict | None' = None) -> 'Awaitable[Any]'",
+              "docstring": ""
+            },
+            {
+              "name": "update",
+              "kind": "method",
+              "signature": "(self, uuid: 'str', body: 'dict') -> 'Awaitable[Any]'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "assemble_meta",
+          "kind": "function",
+          "signature": "(cfg: 'dict', registered: 'set') -> 'dict'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "default_duplicate_body",
+          "kind": "function",
+          "signature": "(body)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "derive_actions",
+          "kind": "function",
+          "signature": "(cfg: 'dict', registered: 'set') -> 'list[dict]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "derive_check_exists_groups",
+          "kind": "function",
+          "signature": "(meta)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "make_entity_router",
+          "kind": "function",
+          "signature": "(config: 'dict') -> 'Callable'",
+          "docstring": "Mirror of makeEntityRouter — builds the CRUD routes whose registration\nis permission-derived, composed onto the real rpc router. config keys:\nentity_name, service, permissions, meta?, duplicate?, schemas?, custom_ops?.",
+          "members": []
+        },
+        {
+          "name": "op_permissions",
+          "kind": "function",
+          "signature": "(cfg: 'dict', action: 'str') -> 'list[str] | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_bracket_query",
+          "kind": "function",
+          "signature": "(pairs: 'list[tuple[str, str]]') -> 'dict[str, Any]'",
+          "docstring": "Port of parseBracketQuery — the input is the ordered (key, value) pair\nlist (repetition is contractual: repeated keys collapse into arrays).",
+          "members": []
+        },
+        {
+          "name": "parse_bulk_items",
+          "kind": "function",
+          "signature": "(body)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_bulk_update",
+          "kind": "function",
+          "signature": "(body, allowlist, meta)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_reasons",
+          "kind": "function",
+          "signature": "(query_pairs: 'list[tuple[str, str]]') -> 'dict[str, str] | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "require_uuid_param",
+          "kind": "function",
+          "signature": "(value: 'str | None') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "require_version",
+          "kind": "function",
+          "signature": "(query: 'dict[str, str]') -> 'int'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "resolve_display_template",
+          "kind": "function",
+          "signature": "(meta: 'dict') -> 'str | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "validate_action_chrome",
+          "kind": "function",
+          "signature": "(icon: 'str | None', color: 'str | None', variant: 'str | None' = None) -> 'str | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "validate_check_exists_filters",
+          "kind": "function",
+          "signature": "(meta, filters)",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.env_validator",
+      "docstring": "Closed-set microservice boot environment validation — port of sdk env contract.",
+      "symbols": [
+        {
+          "name": "assert_db_env",
+          "kind": "function",
+          "signature": "(cwd=None)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "assert_valid_schema_list",
+          "kind": "function",
+          "signature": "(items)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "require_env",
+          "kind": "function",
+          "signature": "(schema)",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.errors",
+      "docstring": "errors package — mirror of the reference sdk src/errors/ layout.",
+      "symbols": []
+    },
+    {
+      "name": "primebrick_sdk.errors.dal_error_mapper",
+      "docstring": "dal_error_mapper.py — shared DAL → RFC 7807 error mapper (python port).\n\nMirror of the reference `sdk/src/errors/dal-error-mapper.ts` — a pure\nfunction, zero I/O, keyed structurally on the error's stable `code` and\n`detail` attributes. Contract receipts: the reference module and the\ncanonical census doc `sdk/docs/dev-guide/error-mapping.mdx` — \"a code\nreaching default is a census violation\".\n\nThe psycopg impedance seam (measured, W-ERR.1 TIC): node-pg surfaces PG\nerrors with `.code` = sqlstate and `.detail` = message_detail; psycopg3\nexposes `.sqlstate` and `.diag.message_detail` instead, never `.code`/\n`.detail`. The mapper normalizes both vocabularies before the census —\ndal-py typed classes carry `.code`/`.detail` directly.\n\nThe ext-json bigint asymmetry (frozen in the golden, byte-parity contract):\nthe reference `parseDetail` runs string details through extJsonParse, where\nevery integer materializes as bigint — and `typeof bigint` is never\n`\"number\"`, so the count key (stale/conflicts/missing/frozen) NEVER enters\n`extra` on the jsonb-string path. Native-object details carry genuine TS\nnumbers, so the count key enters there. Python ints are arbitrary-precision\nin both paths with no type-level distinction — the port carries the\nprovenance explicitly (`from_string`) and reproduces the reference OUTCOME\nexactly: integers from a parsed string fail the number check, integers\nfrom a native object pass it, floats pass it everywhere.",
+      "symbols": [
+        {
+          "name": "map_dal_error",
+          "kind": "function",
+          "signature": "(err: 'Any', instance: 'str | None' = None) -> 'dict | None'",
+          "docstring": "Map a DAL error to an RFC 7807 response {\"status\", \"body\"}.\nReturns None for errors the DAL does not own (caller falls back to its\nown error path — ApiError, database-unavailable, generic 500…).",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.export_helpers",
+      "docstring": "export_helpers — deterministic python port of the export formatting helpers.\n\nThe implementations are conformance-driven for the fabric-measured locales\n(en-GB/it-IT). They are not a claim of general ICU parity: the contract\nsurface fixes the observable formats and this module reproduces those formats\nexactly.",
+      "symbols": [
+        {
+          "name": "apply_timezone",
+          "kind": "function",
+          "signature": "(date_value: 'datetime | str', timezone_name: 'str | None', default_timezone: 'str') -> 'datetime'",
+          "docstring": "Port the reference's applyTimezone — wall-clock anchoring, process-tz independent.\n\nThe reference extracts the wall-clock components in the target IANA zone\nand re-anchors them as UTC components (xlsx-tz lane 2026-12-16 — the older\nlossy locale-string reparse chain was fixed upstream). Spreadsheet serials\npreserve exactly those components, so the NAIVE datetime returned here is\nthe target-zone wall clock itself.",
+          "members": []
+        },
+        {
+          "name": "canonical_iso_utc",
+          "kind": "function",
+          "signature": "(value: 'Any') -> 'str | None'",
+          "docstring": "Canonical ISO-UTC instant form — byte-mirror of the reference TS\n`canonicalIsoUtc` (csv-serializer.ts): exactly 3 millis digits, Z suffix.\nNaive date-time inputs are read as UTC — the platform's storage zone is\nUTC by construction; unlike JS (process-local) and unlike the xlsx/html\npath, the csv serializer never interprets wall clock. Returns None for\nunparseable values — the caller decides the verbatim passthrough.",
+          "members": []
+        },
+        {
+          "name": "canonical_js_number",
+          "kind": "function",
+          "signature": "(value: 'Any') -> 'str'",
+          "docstring": "ECMAScript Number::toString shortest round-trip — the canonical csv\nnumber form, byte-mirror of the reference. Python repr() yields the same\nshortest digit sequence; this reformats it by the ECMA decimal/exponent\nrules (decimal notation inside the spec range, exponential outside,\nunpadded lowercase exponent). Verified digit-exact against node on the\nboundary family (0.1+0.2, 1e-6/1e21 edges, 5e-7, integral floats).",
+          "members": []
+        },
+        {
+          "name": "convert_to_csv_row",
+          "kind": "function",
+          "signature": "(values: 'list[Any]') -> 'str'",
+          "docstring": "Exact RFC4180-like row conversion of the reference: quote only when\nquote/comma/CR/LF is present; double embedded quotes; LF terminator.",
+          "members": []
+        },
+        {
+          "name": "currency_decimal_width",
+          "kind": "function",
+          "signature": "(code: 'str', scale: 'int | None') -> 'int'",
+          "docstring": "Ratified F5 Q2: max(fiscal minor units, physical scale).",
+          "members": []
+        },
+        {
+          "name": "currency_minor_units",
+          "kind": "function",
+          "signature": "(code: 'str') -> 'int'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "display_decimal_cap",
+          "kind": "function",
+          "signature": "(scale: 'int | None') -> 'int'",
+          "docstring": "Byte-mirror of the reference displayDecimalCap — ratified F5: never\nfewer than 5 decimal digits available, extended by the physical pg scale.",
+          "members": []
+        },
+        {
+          "name": "format_html_currency",
+          "kind": "function",
+          "signature": "(value: 'float | int | None', locale: 'str', currency_code: 'str', precision: 'int' = 2) -> 'str'",
+          "docstring": "Money is the ONLY padded surface — fiscal fixed width (ratified F5).\n`precision` is currency_decimal_width(code, scale) resolved per-row.",
+          "members": []
+        },
+        {
+          "name": "format_html_date",
+          "kind": "function",
+          "signature": "(date_value: 'datetime | str | None', locale: 'str', timezone_name: 'str | None', default_timezone: 'str', include_time: 'bool' = False) -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "format_html_number",
+          "kind": "function",
+          "signature": "(value: 'float | int | None', locale: 'str', precision: 'int' = 5) -> 'str'",
+          "docstring": "`precision` is the display CAP (display_decimal_cap at call site) —\nup to cap decimals, zero padding. Byte-mirror of the ratified reference.",
+          "members": []
+        },
+        {
+          "name": "format_html_percentage",
+          "kind": "function",
+          "signature": "(value: 'float | int | None', locale: 'str', precision: 'int' = 5) -> 'str'",
+          "docstring": "Canonical fraction x 100 — percent is a display transform of the\nfraction. No-padding cap semantics like plain numbers.",
+          "members": []
+        },
+        {
+          "name": "get_excel_currency_pattern",
+          "kind": "function",
+          "signature": "(locale: 'str', currency_code: 'str', precision: 'int') -> 'str'",
+          "docstring": "Money padded at the fiscal width — the ONLY padded numFmt surface.\nPlacement/display mirror the html probe facts.",
+          "members": []
+        },
+        {
+          "name": "get_excel_date_pattern",
+          "kind": "function",
+          "signature": "(locale: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "get_excel_datetime_pattern",
+          "kind": "function",
+          "signature": "(locale: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "get_excel_number_pattern",
+          "kind": "function",
+          "signature": "(cap: 'int') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "get_excel_percentage_pattern",
+          "kind": "function",
+          "signature": "(cap: 'int') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "js_number_to_string",
+          "kind": "function",
+          "signature": "(value: 'int | float') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_civil_date",
+          "kind": "function",
+          "signature": "(value)",
+          "docstring": "Byte-mirror of the reference parseCivilDate: face-value midnight-UTC,\nnever zone-shifted — a civil date is not an instant.",
+          "members": []
+        },
+        {
+          "name": "parse_date_value",
+          "kind": "function",
+          "signature": "(value: 'datetime | str') -> 'datetime'",
+          "docstring": "Parse the wire date forms accepted by the measured contract into an\naware UTC datetime when possible. ISO Z is the fixture-native form.",
+          "members": []
+        },
+        {
+          "name": "serialize_csv_value",
+          "kind": "function",
+          "signature": "(value: 'Any', field_type: 'str | None' = None, *, pattern: 'str | None' = None, locale: 'str' = 'en-GB', record: 'dict[str, Any] | None' = None, timezone_field: 'str | None' = None, currency_field: 'str | None' = None, default_timezone: 'str' = 'UTC') -> 'str'",
+          "docstring": "Canonical csv type serialization — byte-mirror of the reference TS\n`serializeCsvValue`. csv is a DATA surface (user-ratified design\n2026-12-17): machine-canonical forms, never locale-shaped, never\nzone-converted. Strings pass verbatim ALWAYS — including formula-leading\nvalues: no injection mangling, the bytes are the data.\n\nDev pattern override (Fase 3a): when present the datetime-family value\nrenders through the LDML pattern in the request culture, never the\ncanonical machine form — conversion ONLY where the pattern declares it\n(F6). Unparseable input keeps the canonical doctrine: verbatim\npassthrough, never hidden corruption.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.export_ldml",
+      "docstring": "export_ldml — python byte-mirror of the reference dev pattern-override\nengine (sdk src/export/ldml.ts — Fase 3a, ratified F6/F7 2026-12-18, workspace\nplan feature-export-formatting-engine).\n\nThe dev declares per-column patterns (``formats.fields.<col>.pattern``) and\nthe pattern is the dev's voice — transversal across csv/xlsx/html, driven by\nthe column's meta-derived type:\n\n  - datetime columns: full token set, instant semantics. Zone conversion\n    happens ONLY where declared (F6 — \"nessuna scelta arbitraria e giusta\n    tranne il default UTC\"):\n      ``dd/MM/yyyy HH:mm``               → UTC components, always\n      ``dd/MM/yyyy HH:mm:{Europe/Rome}`` → declared IANA conversion\n      ``dd/MM/yyyy HH:mm:{+02:00}``      → declared fixed-offset conversion\n      ``dd/MM/yyyy HH:mm:{iana}``        → per-row conversion from the\n                                           meta-derived timezoneField sibling\n  - dateonly columns: civil calendar dates — year/month/day tokens on the\n    face value; time tokens are a construction error (a civil date has no\n    hours — never a fake midnight); a zone suffix is meaningless and\n    rejected the same way.\n\nToken subset (closed — anything else is a loud construction error):\n  yyyy yy · MMMM MMM MM · dd · HH mm ss · literals (punctuation verbatim,\n  LDML '...' quoting, stray letters rejected as typo-guard)\n\nByte parity with the TypeScript reference is the conformance contract —\nevery error message below is byte-identical to the reference, the month\nname tables are probe-derived from the node Intl/ICU reference and the\nharness adjudicates every byte.",
+      "symbols": [
+        {
+          "name": "cached_parse_ldml",
+          "kind": "function",
+          "signature": "(pattern: 'str', column_key: 'str') -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "civil_components",
+          "kind": "function",
+          "signature": "(value: 'datetime | str') -> 'dict[str, int] | None'",
+          "docstring": "Civil-date components — face value, zone-free by construction.",
+          "members": []
+        },
+        {
+          "name": "format_pattern_civil_value",
+          "kind": "function",
+          "signature": "(value: 'datetime | str', parsed: 'dict[str, Any]', locale: 'str') -> 'str | None'",
+          "docstring": "Civil-date variant — face value, never any zone math.",
+          "members": []
+        },
+        {
+          "name": "format_pattern_value",
+          "kind": "function",
+          "signature": "(value: 'datetime | str', parsed: 'dict[str, Any]', locale: 'str', record: 'dict[str, Any]', timezone_field: 'str | None', default_timezone: 'str') -> 'str | None'",
+          "docstring": "One-call convenience for the consumption layers: format a\ndatetime-family value through the dev pattern to its final byte form\n(csv/html).",
+          "members": []
+        },
+        {
+          "name": "ldml_to_excel_numfmt",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', locale: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "month_names",
+          "kind": "function",
+          "signature": "(locale: 'str') -> 'dict[str, list[str]]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_ldml_pattern",
+          "kind": "function",
+          "signature": "(pattern: 'str', column_key: 'str') -> 'dict[str, Any]'",
+          "docstring": "Parse + validate the dev pattern. Every malformation is a loud\nconstruction error naming the column — never a silent degradation.\nMessages are byte-identical to the reference (conformance surface).",
+          "members": []
+        },
+        {
+          "name": "render_ldml",
+          "kind": "function",
+          "signature": "(tokens: 'list[dict[str, Any]]', wall: 'dict[str, int]', locale: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "resolve_wall_components",
+          "kind": "function",
+          "signature": "(value: 'datetime | str', parsed: 'dict[str, Any]', record: 'dict[str, Any]', timezone_field: 'str | None', default_timezone: 'str') -> 'dict[str, int] | None'",
+          "docstring": "Resolve the wall-clock components the pattern renders. Zone resolution\nis ENTIRELY dev-declared (F6): naked pattern = UTC; declared suffixes\nconvert; record-iana reads the row's own sibling (missing sibling value\nfalls back to the request default zone — the same honest fallback the\nmeta-derived toggle uses, culture-input never ambient guessing).",
+          "members": []
+        },
+        {
+          "name": "validate_ldml_for_column",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', export_type: 'Any', timezone_field: 'str | None', column_key: 'str') -> 'None'",
+          "docstring": "Validate the parsed pattern against the column's meta-derived export\ntype. Returns nothing — raises the construction error. Byte-mirror of the\nreference ratified semantics: datetime-family only in Fase 3a; time\ntokens on dateonly are a loud error; zone suffix on dateonly is\nmeaningless and rejected; ``{iana}`` requires the meta-derived\ntimezoneField.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.export_numeric",
+      "docstring": "export_numeric — dev numeric pattern override (Fase 3b, B.8 + F8 ratified).\n\nByte-mirror of the reference `src/export/numeric-pattern.ts`. The closed ICU\ndecimal subset: `0` digit-always, `#` digit-optional, `.` decimal point, `,`\ngrouping, `%` percent (x100 in the decimal domain), `;` optional negative\nsubpattern, `'...'` LDML quoting, `¤`/`¤¤` currency symbol/ISO-code resolved\nPER-ROW from the row's own currency data (valid only on currency-meta\ncolumns). Everything else — `E` scientific, `@` significant digits, `*`\npadding, any letter — is a loud construction error.\n\nCulture semantics (F8 ratified):\n  naked pattern   → culture-INVARIANT in csv/xlsx (data surfaces),\n                    request culture in html (the human surface IS culture)\n  `:{raw}`        → invariant in EVERY surface — the explicit ETL pin\n  `:{<bcp47>}`    → the declared culture in every surface, validated against\n                    the measured set — unmeasured is a loud error\n\nRounding is half-up in the DECIMAL domain (shortest-round-trip digits),\nowned by this module in both languages — never delegated to library luck:\nbinary FP would round 7.5 down (0.075 is inexact in binary), the decimal\ndomain renders 8 — the fiscal truth the user expects.",
+      "symbols": [
+        {
+          "name": "cached_parse_numeric",
+          "kind": "function",
+          "signature": "(pattern: 'str', column_key: 'str') -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "classify_export_pattern",
+          "kind": "function",
+          "signature": "(pattern: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "measured_culture_tags",
+          "kind": "function",
+          "signature": "() -> 'list[str]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "numeric_to_excel_numfmt",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', culture_key: 'str', currency_code: 'str | None') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "parse_numeric_pattern",
+          "kind": "function",
+          "signature": "(pattern: 'str', column_key: 'str') -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "render_numeric_value",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', value: 'float', ctx: 'dict[str, Any]') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "resolve_numeric_culture_key",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', surface: 'str', request_locale: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "validate_numeric_for_column",
+          "kind": "function",
+          "signature": "(parsed: 'dict[str, Any]', export_type: 'Any', column_key: 'str') -> 'None'",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.graceful_shutdown",
+      "docstring": "GracefulShutdown — python mirror of the sdk shutdown orchestration.\n\nCleanup functions run in parallel (gather, exceptions isolated); the process\nthen exits with the given code. Signal wiring is thin OS glue — the measured\ncontract is cleanup completeness and exit-code propagation.",
+      "symbols": [
+        {
+          "name": "GracefulShutdown",
+          "kind": "class",
+          "signature": "() -> None",
+          "docstring": "",
+          "members": [
+            {
+              "name": "add_cleanup",
+              "kind": "method",
+              "signature": "(self, fn) -> None",
+              "docstring": ""
+            },
+            {
+              "name": "install",
+              "kind": "method",
+              "signature": "(self) -> None",
+              "docstring": ""
+            },
+            {
+              "name": "shutdown",
+              "kind": "method",
+              "signature": "(self, reason: str, code: int) -> None",
+              "docstring": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.http_server",
+      "docstring": "Minimal asyncio HTTP server for python microservices — python port of the\nfabric http-server-boot contract.\n\nThe wire behavior IS the contract measured by golden/http-server-boot:\n- GET /health is public BY CONSTRUCTION (before any gate), 200/503 by checks\n- internal provenance gate (enforce / verify-if-present / off) rejects\n  unsigned traffic and cleartext-identity injection with the exact RFC-7807\n  problem shape\n- unmatched routes answer the exact RFC-7807 404\n- handler crashes map to typed RFC-7807 errors (internal_code passthrough)\n\nPositive proof-of-possession verification landed in W4 (http_signing.py +\nnonce_cache.py): signed traffic is verified against vault-derived keys with\nthe contractual ordering taxonomy, cleartext sensitive headers are stripped\nas injection attempts, and the unsealed identity is merged back lowercase —\nexactly the reference edge semantics. The transport buffers the request body\nby construction, so the reference's buffer-once/re-arm dance is free here.\n\nstdlib-first: asyncio streams, no framework, no dependencies.",
+      "symbols": [
+        {
+          "name": "HealthCheck",
+          "kind": "class",
+          "signature": "(db_ping: 'Any', custom_checks: 'Mapping[str, Callable[[], Awaitable[dict]]] | None' = None) -> 'None'",
+          "docstring": "DB-agnostic health aggregation — db ping port plus named custom checks.\nA throwing check is captured as data, never a crash.",
+          "members": [
+            {
+              "name": "check_db",
+              "kind": "method",
+              "signature": "(self) -> 'dict'",
+              "docstring": ""
+            },
+            {
+              "name": "run_all",
+              "kind": "method",
+              "signature": "(self) -> 'dict[str, dict]'",
+              "docstring": ""
+            },
+            {
+              "name": "to_response",
+              "kind": "method",
+              "signature": "(self, service: 'str', version: 'str', url: 'str | None') -> 'dict'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "HttpRequest",
+          "kind": "class",
+          "signature": "(method: 'str', target: 'str', headers: 'dict[str, str]', body: 'bytes', remote_addr: 'str | None' = None) -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "HttpResponse",
+          "kind": "class",
+          "signature": "() -> 'None'",
+          "docstring": "Buffered response — route handlers write through write_head/end,\nmirroring the reference protocol so the route factory ports cleanly.",
+          "members": [
+            {
+              "name": "end",
+              "kind": "method",
+              "signature": "(self, body: 'str | bytes' = b'') -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "write",
+              "kind": "method",
+              "signature": "(self, chunk: 'str | bytes') -> 'None'",
+              "docstring": "Append streaming bytes — the SSE writer port writes incrementally\nhere; the server flushes the buffered body as before."
+            },
+            {
+              "name": "write_head",
+              "kind": "method",
+              "signature": "(self, status: 'int', headers: 'Mapping[str, str] | None' = None) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "MicroserviceHttpServer",
+          "kind": "class",
+          "signature": "(server: 'asyncio.AbstractServer', port: 'int') -> 'None'",
+          "docstring": "",
+          "members": [
+            {
+              "name": "close",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "create_http_server",
+          "kind": "function",
+          "signature": "(*, port: 'int', service_name: 'str' = 'microservice', service_version: 'str' = 'unknown', service_url: 'str | None' = None, health_check: 'HealthCheck | None' = None, route_handler: 'RouteHandler | None' = None, identity_exempt_paths: 'list[str] | None' = None, internal_provenance: 'str' = 'off') -> 'MicroserviceHttpServer'",
+          "docstring": "Create the microservice HTTP server — wire behavior measured by the\nhttp-server-boot golden surface.",
+          "members": []
+        },
+        {
+          "name": "resolve_http_bind_host",
+          "kind": "function",
+          "signature": "() -> 'str'",
+          "docstring": "One bind-host policy for the whole stack: 0.0.0.0 in production\n(containers/LB need a reachable IPv4 socket), 127.0.0.1 otherwise —\nno opt-in, ever.",
+          "members": []
+        },
+        {
+          "name": "send_rfc_error",
+          "kind": "function",
+          "signature": "(res: 'HttpResponse', status: 'int', title: 'str', detail: 'str', *, internal_code: 'str | None' = None, instance: 'str | None' = None, severity: 'str | None' = None) -> 'None'",
+          "docstring": "RFC-7807 problem details — same structure as the reference: key order\ntype/title/status/detail/instance/internal_code/severity, optional keys\npresent only when set, ext-json encoded.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.http_signing",
+      "docstring": "Internal HTTP provenance — proof-of-possession signing and sensitive-header\nsealing for every service-to-service HTTP call. Python port of the TypeScript\nreference `primebrick-v3-sdk/src/auth/http-signing.ts`, measured byte-exact\nagainst the language-neutral contract `golden/http-provenance/vectors.json`\n(25 cases — canonical construction, signing header shape, verification\nordering taxonomy, sealed-blob open semantics).\n\nDoctrine: never transmit the secret, transmit a proof of possessing it.\nKey derivation reuses the vault-backed message-key material per generation,\nseparated by label:\n\n    signing_key(service, gen) = HMAC(message_key(gen), \"http-sign:\"+service+\":\"+gen)\n    sealing_key(gen)          = HMAC(message_key(gen), \"http-seal:\"+gen)\n\nWire format on every internal HTTP request:\n    x-pb-service / x-pb-keygen / x-pb-timestamp / x-pb-nonce / x-pb-signature\n    x-pb-sealed — AES-GCM blob carrying the sensitive headers so identity\n    never travels in cleartext.",
+      "symbols": [
+        {
+          "name": "build_canonical",
+          "kind": "function",
+          "signature": "(*, method: 'str', path: 'str', timestamp: 'str', nonce: 'str', body: 'str | bytes | None', sealed: 'str') -> 'str'",
+          "docstring": "Canonical string the signature commits to — order and separators are\nthe contract.",
+          "members": []
+        },
+        {
+          "name": "is_sensitive_internal_header",
+          "kind": "function",
+          "signature": "(name: 'str') -> 'bool'",
+          "docstring": "Sensitive-internal-header classification — ONE definition shared by the\npublisher (seal), the edge (strip cleartext + merge unsealed) and any\nfuture funnel. x-user-* plus the auth headers configured for gateway\nmode: identity material never travels cleartext on internal hops.",
+          "members": []
+        },
+        {
+          "name": "open_sensitive_headers",
+          "kind": "function",
+          "signature": "(blob: 'str', generation: 'int') -> 'dict[str, str]'",
+          "docstring": "Open a transport blob. Raises on tampering — GCM authentication is the\nintegrity proof.",
+          "members": []
+        },
+        {
+          "name": "reset_http_signing_for_test",
+          "kind": "function",
+          "signature": "() -> 'None'",
+          "docstring": "Test-only hook — clears the derived-key caches.",
+          "members": []
+        },
+        {
+          "name": "seal_sensitive_headers",
+          "kind": "function",
+          "signature": "(headers: 'dict[str, str]') -> 'dict | None'",
+          "docstring": "Seal sensitive headers into the transport blob (current generation).\nReturns {\"blob\": ..., \"generation\": ...} or None when key material is\nunavailable.",
+          "members": []
+        },
+        {
+          "name": "sign_internal_request",
+          "kind": "function",
+          "signature": "(*, service: 'str', method: 'str', path: 'str', body: 'str | bytes | None' = None, sensitive_headers: 'dict[str, str] | None' = None, nonce: 'str | None' = None, timestamp: 'int | None' = None) -> 'dict[str, str]'",
+          "docstring": "Sign an outbound internal request. Fail-closed (A7 doctrine): without\nkey material this RAISES — an unsigned internal request must never reach\nthe wire.",
+          "members": []
+        },
+        {
+          "name": "verify_internal_request",
+          "kind": "function",
+          "signature": "(*, method: 'str', path: 'str', body: 'str | bytes | None' = None, get_header, is_nonce_replay=None, now: 'int | float | None' = None) -> 'dict'",
+          "docstring": "Verify the provenance proof on an inbound internal request. Ordering is\nthe contract — every failure is a distinct 401 code. Returns\n{\"service\": ..., \"sensitive_headers\": ...}.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.instance_identity",
+      "docstring": "Instance identity — the physical name of THIS running replica.\n\nDoctrine (arch-dynamic-port-fabric, R-series ratified): a brick booted\ntwice — by accident, by scaling, by parallel lanes — is ONE shape, and\nthe platform absorbs it by construction. Forcing deliverability to a\nspecific replica (test/debug/probe) requires every replica to carry a\nstable, discoverable, NATS-token-safe identity:\n\n  - inside a container the hostname IS the container id — unique per\n    replica by docker construction, stable across restarts;\n  - on a bare host several replicas share the machine hostname, so a\n    per-boot random suffix disambiguates them (host execution is the\n    transitional world — the fabric target is containers everywhere).\n\nThe identity is self-evident: the process reads it from the operating\nsystem, never from configuration — nothing to seed, nothing to collide.\nConsumers never guess it: they read `service_registry.instance_id`.\n\nByte-exact semantic mirror of the TS reference\n(sdk/src/service/instance-identity.ts) — same sanitize grammar, same\ncontainer detection, same 8-hex per-boot suffix on host execution.",
+      "symbols": [
+        {
+          "name": "get_instance_id",
+          "kind": "function",
+          "signature": "() -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "pin_subject_for",
+          "kind": "function",
+          "signature": "(subject: 'str', instance_id: 'str | None' = None) -> 'str'",
+          "docstring": "The instance-pinned shadow subject for a canonical subject. Pinned\ntraffic is ephemeral core NATS by construction: stream captures are\nper-subject exact and no platform stream ever captures `pin.>`, so a\npinned message can never persist into a durable it does not belong to.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.kms_mesh",
+      "docstring": "Mesh root custody — the python mirror of the TS KMS consumer chain\n(feature-field-security-fle piece 1/10/11): the fleet mesh root lives in\nRAM copies + the Redis rendezvous, never at-rest with the data; wrapping is\nLOCAL with the mesh-resident root — KMS-service-down never stops custody ops.\n\nMirror inventory (doc receipts in the lane ledger, W-FLE.2):\n- redis-mesh-root-store.ts → MeshRootStore (RAM window view)\n- mesh-payload.ts → encode/decode_mesh_window (ext-json canonical + legacy)\n- mesh-blob-format.ts → the frozen wrapped:v1 grammar\n- internal-kms-provider.ts → InternalKmsProvider (wrap/unwrap gates)\n- dek-custody.ts → MeshDekCustody (per-record DEK get-or-create)\n- mesh-client-sync.ts → sync_mesh_from_infra (boot/hint pull)\n\nCrypto anatomy inherited: AES-256-GCM, 12B random iv, 16B tag, ciphertext‖tag\ncontiguous — byte-exact the node-era assembly. wrap/unwrap carry NO AAD\n(the reference binds nothing here — the key separation IS the binding).",
+      "symbols": [
+        {
+          "name": "FleCustodyUnsealedError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "Custody fail-closed violation — the durability chain is incomplete\n(no root in mesh, or anchor not yet sealed). Mirrors the reference\ncodified FLE_CUSTODY_UNSEALED.",
+          "members": []
+        },
+        {
+          "name": "InternalKmsProvider",
+          "kind": "class",
+          "signature": "(mesh: 'MeshRootStore') -> 'None'",
+          "docstring": "The Primebrick internal KMS custody provider — python mirror.\nNever knows HOW the mesh store is backed — Redis/RAM mesh in production,\nin-memory doubles in tests. It only knows the contract.",
+          "members": [
+            {
+              "name": "rotate_key",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": "Rotation is NEVER a direct call — it is a human ceremony by\nratified arithmetic (the anchor rewrap requires the passphrase,\nwhich the system never knows)."
+            },
+            {
+              "name": "unwrap",
+              "kind": "method",
+              "signature": "(self, wrapped_key: 'str') -> 'bytes'",
+              "docstring": "Open a wrapped blob — gated on ROOT PRESENCE ONLY, never on the\nanchor seal (ratified F11.3 asymmetry: the fail-closed block is the\nwrite path; reading existing ciphertext with live keys violates no\ndurability law). Any in-window generation opens."
+            },
+            {
+              "name": "wrap",
+              "kind": "method",
+              "signature": "(self, plaintext_key: 'bytes') -> 'str'",
+              "docstring": "Wrap key material under the CURRENT generation root — fail-closed\non the anchor seal (writes only, ratified asymmetry)."
+            }
+          ]
+        },
+        {
+          "name": "KmsOperationError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "A custody operation failed — generation absent from the window,\nintegrity violation, or an operation the internal KMS never exposes.",
+          "members": []
+        },
+        {
+          "name": "MeshDekCustody",
+          "kind": "class",
+          "signature": "(mesh: 'MeshRootStore') -> 'None'",
+          "docstring": "Consumer-side implementation of the dal FieldKeyCustodyPort —\npython mirror of dek-custody.ts. The per-record DEK is born lazy at the\nfirst secured write: 32 bytes of entropy, wrapped with the mesh-resident\nroot, stored in `<schema>.crypto_keys` — the plaintext DEK never persists\nanywhere. Resolution is get-or-create within the caller's transaction;\nconcurrent first-writes race on the PRIMARY KEY: the loser re-reads the\nwinner's wrapped DEK — one key per subject, always.",
+          "members": [
+            {
+              "name": "resolve_dek",
+              "kind": "method",
+              "signature": "(self, schema: 'str', subject: 'str', execute: 'Callable[[str, list], list]') -> 'bytes'",
+              "docstring": "Get-or-create the subject's DEK. `execute` is the tx-scoped query\nchannel of the in-flight write (sql, params) -> rows — implementations\nmust use it for every custody read/write so atomicity holds."
+            }
+          ]
+        },
+        {
+          "name": "MeshRootStore",
+          "kind": "class",
+          "signature": "() -> 'None'",
+          "docstring": "Pure state holder — the truthful local view of the fleet mesh.\nSync accessors by design: steady-state wrap/unwrap is a local memory\noperation, never a network round-trip.",
+          "members": [
+            {
+              "name": "adopt_root",
+              "kind": "method",
+              "signature": "(self, generation: 'int', root_material: 'bytes') -> 'None'",
+              "docstring": "Adopt root material — monotonic-additive; older generations stay\nin-window for unwraps of historical ciphertext."
+            },
+            {
+              "name": "anchor_sealed",
+              "kind": "method",
+              "signature": "(self) -> 'bool'",
+              "docstring": ""
+            },
+            {
+              "name": "current_generation",
+              "kind": "method",
+              "signature": "(self) -> 'int | None'",
+              "docstring": ""
+            },
+            {
+              "name": "mark_anchor_sealed",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": "Flips exactly once per generation lifecycle — never back: unsealing\nwould mean the durability chain broke, a platform-fatal operator\nprocedure, not a runtime state."
+            },
+            {
+              "name": "replace_window",
+              "kind": "method",
+              "signature": "(self, entries: 'dict[int, bytes]') -> 'None'",
+              "docstring": "Authoritative window replacement (D9.13): the rendezvous payload\nIS the truth — generations absent from it are retired and die from\nRAM. Safe because retirement only happens when zero stale-generation\nlive rows exist fleet-wide."
+            },
+            {
+              "name": "root_for",
+              "kind": "method",
+              "signature": "(self, generation: 'int') -> 'bytes | None'",
+              "docstring": ""
+            },
+            {
+              "name": "window_generations",
+              "kind": "method",
+              "signature": "(self) -> 'list[int]'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "WrappedBlobFormatError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "Input claims the `wrapped:` shape but violates the format grammar.",
+          "members": []
+        },
+        {
+          "name": "anchor_exists_pg",
+          "kind": "function",
+          "signature": "(execute: 'Callable[[str, list], list]') -> 'bool'",
+          "docstring": "Canonical PG-metadata anchor probe — mirror of anchorExistsPg. True when\nthe anchor row exists (ceremony committed). Metadata-only — the query is\nan existence check, never key material.",
+          "members": []
+        },
+        {
+          "name": "build_wrapped_blob",
+          "kind": "function",
+          "signature": "(generation: 'int', payload: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "decode_mesh_window",
+          "kind": "function",
+          "signature": "(raw: 'str') -> 'dict[int, bytes]'",
+          "docstring": "Decode the rendezvous into the window map — reader side. Tolerant of\nthe legacy single-generation shape; strict on corruption (a corrupt\nrendezvous is a fail-closed boot, never a guess).",
+          "members": []
+        },
+        {
+          "name": "encode_mesh_window",
+          "kind": "function",
+          "signature": "(entries: 'dict[int, bytes]') -> 'str'",
+          "docstring": "Encode the authoritative window — writer side (KMS). Every generation\nin-window travels; root material is base64-STANDARD (never base64url —\nthe two alphabets live in the same payload family and drift is corrupt).",
+          "members": []
+        },
+        {
+          "name": "max_anchor_generation_pg",
+          "kind": "function",
+          "signature": "(execute: 'Callable[[str, list], list]') -> 'int | None'",
+          "docstring": "Canonical PG-metadata max-generation oracle — the anti-regression guard\ninput. Metadata-only: generation numbers, never key material.",
+          "members": []
+        },
+        {
+          "name": "parse_wrapped_blob",
+          "kind": "function",
+          "signature": "(value: 'str') -> 'tuple[int, str]'",
+          "docstring": "Parse a wrapped blob into (generation, payload) — raises\nWrappedBlobFormatError on malformed input.",
+          "members": []
+        },
+        {
+          "name": "sync_mesh_from_infra",
+          "kind": "function",
+          "signature": "(store: 'MeshRootStore', redis_get: 'Callable[[str], str | None]', anchor_exists: 'Callable[[], bool]', *, redis_set_nx: 'Callable[[str, str], bool] | None' = None, max_anchor_generation: 'Callable[[], int | None] | None' = None, self_heal_interval_ms: 'int | None' = None) -> 'dict'",
+          "docstring": "Boot/hint sync — pull the mesh rendezvous into the RAM store and pin\nthe custody-seal fact. Idempotent and monotonic: safe on every hint\nevent. Consumers NEVER generate — a consumer finding an empty mesh\nobserves \"no root\" and every custody operation fails closed.\nWindow-replace semantics: the rendezvous IS the authoritative window.\nKeyword ports redis_set_nx/max_anchor_generation are optional — absent\nmeans read-only sync exactly as before the self-heal wave.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.logger",
+      "docstring": "logger — python mirror of primebrick-v3-sdk/src/lifecycle/logger.ts.\n\nHost structured logger, byte-comparable to the TS reference (measured\ncontract, fabric-spec logger-format surface): fixed-width columns, ANSI\ncolors honoring NO_COLOR/FORCE_COLOR, level filtering, stderr routing for\nwarn/error, tags in amber, inspect-compatible multiline meta.",
+      "symbols": [
+        {
+          "name": "format_line",
+          "kind": "function",
+          "signature": "(level: str, msg: str, meta: dict | None = None) -> str",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "set_log_options",
+          "kind": "function",
+          "signature": "(opts: dict) -> None",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.message_key_provider",
+      "docstring": "Message key provider — python port of the fabric split-key cache contract.",
+      "symbols": [
+        {
+          "name": "MessageKeyProvider",
+          "kind": "class",
+          "signature": "(reader: Callable[[], Awaitable[dict | None]], part_a: str = 'pb-mkroot-v1:8f3c2a91e47b4d06f1a593c7d28b4e05a6c1f902d7b3485e96a0c3d51f2e7b89', refresh_debounce_ms: int = 30000)",
+          "docstring": "",
+          "members": [
+            {
+              "name": "current_key",
+              "kind": "method",
+              "signature": "(self) -> dict | None",
+              "docstring": ""
+            },
+            {
+              "name": "key_for_generation",
+              "kind": "method",
+              "signature": "(self, generation: int) -> bytes | None",
+              "docstring": ""
+            },
+            {
+              "name": "ready",
+              "kind": "method",
+              "signature": "(self) -> bool",
+              "docstring": ""
+            },
+            {
+              "name": "refresh",
+              "kind": "method",
+              "signature": "(self) -> None",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "get_message_key_provider",
+          "kind": "function",
+          "signature": "() -> 'MessageKeyProvider | None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "set_message_key_provider",
+          "kind": "function",
+          "signature": "(provider: 'MessageKeyProvider | None') -> None",
+          "docstring": "Process-level accessor — the ONE injection point the boot wiring and\nthe harness share (mirror of the TypeScript reference singleton).",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.mfa_step_up",
+      "docstring": "MFA step-up for microservice endpoints — python port of the reference\ncontract measured by golden/route-mfa-stepup.\n\nThe action-authorization token is minted by the BE and sent in the\n`x-mfa-action-authorization` header. Single-use enforcement lives in the BE\n(auth.mfa.consume, service lane) — this module verifies the chain reaction\nto consume outcomes, never the consume itself.\n\nScope honesty: `consume_mfa_action_authorization` is the structural port of\nthe reference default — the NATS correlation lane is a separate slice, so\nthe default currently surfaces as consume-unavailable (503 transient), never\nas a denial. Governed routes inject the consume port via router deps.",
+      "symbols": [
+        {
+          "name": "MfaConsumeUnavailableError",
+          "kind": "class",
+          "signature": "(cause: 'Any') -> 'None'",
+          "docstring": "The BE consume route could not be reached — transient, NOT a denial.",
+          "members": []
+        },
+        {
+          "name": "MfaStepUpRequiredError",
+          "kind": "class",
+          "signature": "(spec: 'Mapping[str, str]', code: 'str' = 'MFA_STEP_UP_REQUIRED') -> 'None'",
+          "docstring": "Token missing/invalid/expired/used/wrong-action/wrong-user — all map\nto the same response contract: 403 + mfa_step_up_required so the FE\nre-runs the step-up dialog.",
+          "members": []
+        },
+        {
+          "name": "assert_mfa_step_up",
+          "kind": "function",
+          "signature": "(headers: 'Mapping[str, str]', spec: 'Mapping[str, str]', user: 'Mapping[str, Any] | None', consume: 'MfaConsumeFn' = <function consume_mfa_action_authorization>) -> 'None'",
+          "docstring": "Assert the request carries a valid, consumable action authorization for\n`spec`, issued for `user`. Throws MfaStepUpRequiredError (deny → FE dialog)\nor MfaConsumeUnavailableError (transport failure → 503).",
+          "members": []
+        },
+        {
+          "name": "consume_mfa_action_authorization",
+          "kind": "function",
+          "signature": "(token: 'str', action: 'str', target_resource: 'str') -> 'Mapping[str, Any]'",
+          "docstring": "Default consume — the governed correlation call to the BE. The NATS\nservice lane is a separate slice in the python port; until it lands the\ndefault is honestly unavailable (transient 503), never a silent denial.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.nav_derivation",
+      "docstring": "nav_derivation — the facade wire: the SAME entity declarations that build\nthe routes also derive the module's navigation leaves, so an entity can never\nbe served-but-invisible again.\n\nPython mirror of `@primebrick/sdk` `http/derive-entity-nav.ts`. Recognition\nis structural, never import-based: the service object exposes the entity\nclass's derived markers as attributes — `relation_facet`/`dict_facet`/\n`table_name` — mirroring the getters dal-pg exposes on every TS\nDomainService.\n\n    service[\"relation_facet\"]  -> NEVER a leaf — bridge/edge entities (the\n                                  CRUD API stays for machine consumers)\n    service[\"dict_facet\"]      -> one `dict` leaf under the recursive\n                                  settings/enumerators group path\n    otherwise                  -> standard list leaf in the module's\n                                  operational placement + `create` route when\n                                  `permissions.create` is declared\n\nOpt-out: `nav: false` on the decl — the entity keeps its routes but\ncontributes no leaf (the ONLY escape hatch; absence must be chosen).\n\nDerivation is TOTAL and unconditional (user-ratified 2026-11-27): an authored\nleaf is a COSMETIC override carrier only — icon/label/order/default merge\nonto the derived leaf by href, they NEVER suppress the autowire, NEVER change\na route, NEVER change a page kind.\n\nFidelity rules that are contract, not style:\n- object key insertion order mirrors the TS object-literal order byte-for-byte\n  (the conformance comparison is key-order sensitive)\n- error messages are byte-exact the reference text — they are measured golden\n  output, em-dashes included (a candidate divergence — python facet guidance\n  vs dal-pg getter references — is ledgered for user decision, never\n  silently resolved)",
+      "symbols": [
+        {
+          "name": "NavDerivationError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "Construction error of the derivation — carries js_name so the\nconformance testee formats it exactly like the reference `Error:` prefix.",
+          "members": []
+        },
+        {
+          "name": "cosmetic_nav_merge",
+          "kind": "function",
+          "signature": "(existing, incoming)",
+          "docstring": "The cosmetic merge policy (user-ratified 2026-11-27): the DERIVED leaf\nowns structure — id, href, sidebar semantics; the AUTHored leaf contributes\nONLY cosmetics — label_key/icon/order/default. Insertion order mirrors the\nreference spread semantics: incoming keys first, overrides replace in\nplace or append in declaration order.",
+          "members": []
+        },
+        {
+          "name": "derive_entity_nav",
+          "kind": "function",
+          "signature": "(decls, nav, opts)",
+          "docstring": "Mirror of deriveEntityNav — consumes the snake_case wire-shaped\ndocuments natively (decls are typed EntityRouteDecl objects, the\ndeclaration vocabulary is snake_case throughout).",
+          "members": []
+        },
+        {
+          "name": "derived_nav_group_factory",
+          "kind": "function",
+          "signature": "(module_ns)",
+          "docstring": "The structural group-label conventions — the ONLY labels the derivation\nmay invent, because they belong to structure, never to entities: settings\nis module-namespaced, enumerators/operational_area are shared platform\nkeys, authored custom groups follow the `<module>.nav.groups.<id>`\nconvention. Key insertion order mirrors the reference literal exactly.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.nonce_cache",
+      "docstring": "Anti-replay nonce cache for internal HTTP provenance — python port of\n`primebrick-v3-sdk/src/auth/nonce-cache.ts` (D6 ratified).\n\nContract: the verifier asks `is_nonce_replay(service, nonce)` for every\nWRITE-method internal request; the first occurrence registers the nonce and\nreturns False, a repeat within the skew window returns True and the request\ndies with AUTH_REPLAY_DETECTED. GET/HEAD never consult it — the replay of a\nread is inert by construction.\n\nBackend: in-memory sliding window. The TypeScript reference prefers a shared\nRedis client (`SET key NX PX`) when one is connected — correct across\nmulti-replica deployments. The python SDK has no redis client surface yet\n(honest boundary of the W4 wave, ledgered in the python microservices plan):\nsingle-instance dev/topology is correct with the in-memory window, and the\nfail-closed doctrine is preserved by construction because the window never\nerrors.\n\nThe window is the signature skew (30s) plus margin — a nonce that expires\ncan only be replayed together with a timestamp that is itself already\nstale, so expiry never reopens the window.",
+      "symbols": [
+        {
+          "name": "is_nonce_replay",
+          "kind": "function",
+          "signature": "(service: 'str', nonce: 'str') -> 'bool'",
+          "docstring": "Register-or-report the nonce. True = already seen (replay). False =\nfirst sighting, now recorded.",
+          "members": []
+        },
+        {
+          "name": "reset_nonce_cache_for_test",
+          "kind": "function",
+          "signature": "() -> 'None'",
+          "docstring": "Test-only hook — clears the in-memory store.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.openapi",
+      "docstring": "OpenAPI derivation — python port of sdk/src/http/openapi.ts.\n\nThe spec is generated from the same route metadata that serves traffic, never\nhand-authored. End-user observable output is `GET /api/v1/openapi.json`.",
+      "symbols": [
+        {
+          "name": "build_openapi_spec",
+          "kind": "function",
+          "signature": "(*, info: 'dict', paths: 'dict', server_url: 'str | None' = None, tags: 'list[dict] | None' = None) -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "entity_crud_spec",
+          "kind": "function",
+          "signature": "(entity: 'str', *, ops: 'list[str]', tag: 'str | None' = None, label: 'str | None' = None, list_response: 'dict | None' = None) -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "make_openapi_handler",
+          "kind": "function",
+          "signature": "(spec: 'dict[str, Any]')",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "operation_id_for",
+          "kind": "function",
+          "signature": "(method: 'str', path: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "rpc_spec",
+          "kind": "function",
+          "signature": "(routes: 'list[Any]') -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.rbac",
+      "docstring": "Framework-agnostic RBAC evaluation — python port of the reference contract.\n\nThe ordering IS the contract measured by golden/route-auth-rbac:\n  1. sentinel _public → always allowed\n  2. sentinel _authenticated_user → allowed when a user exists\n  3. is_admin bypass — total, before everything below\n  4. is_system bypass — total\n  5. sentinel _authenticated_admin → denied for non-admins (after the bypasses)\n  6. sentinels filtered out; empty remainder → allowed\n  7. mode any: missing = ALL real perms; mode all: missing = only ungranted",
+      "symbols": [
+        {
+          "name": "RbacDeniedError",
+          "kind": "class",
+          "signature": "(missing: 'list[str]', required: 'list[str] | None' = None) -> 'None'",
+          "docstring": "Thrown when the RBAC check fails — message carries the missing list,\nthe wire body never does.",
+          "members": []
+        },
+        {
+          "name": "check_rbac",
+          "kind": "function",
+          "signature": "(user: 'Mapping[str, Any]', required_permissions: 'list[str]', mode: 'str' = 'any') -> 'dict[str, Any]'",
+          "docstring": "Evaluate RBAC for a user against required permissions — the exact\nordered semantics of the reference.",
+          "members": []
+        },
+        {
+          "name": "enforce_rbac",
+          "kind": "function",
+          "signature": "(user: 'Mapping[str, Any]', required_permissions: 'list[str]', mode: 'str' = 'any') -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "is_permission_granted",
+          "kind": "function",
+          "signature": "(user_permissions: 'Iterable[str]', required_permission: 'str') -> 'bool'",
+          "docstring": "Exact match first (fast path), then wildcard patterns — the user\npermissions may carry wildcards, the required never does.",
+          "members": []
+        },
+        {
+          "name": "matches_wildcard",
+          "kind": "function",
+          "signature": "(pattern: 'str', permission: 'str') -> 'bool'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "wildcard_to_regex",
+          "kind": "function",
+          "signature": "(pattern: 'str') -> 're.Pattern'",
+          "docstring": "`*` matches any sequence — the reference wildcard semantics.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.rpc_router",
+      "docstring": "make_rpc_router — python port of the governed RPC route dispatch contract.\n\nThe wire behavior IS the contract measured by golden/rpc-route-dispatch:\n- method+path matching with :param segments; method mismatch on an existing\n  path is 405 METHOD_NOT_ALLOWED, never a 404; no path match -> fallthrough\n- success envelope: 200 + ext-json of the handler result (None -> literal\n  null); _control redirect/response escape hatches\n- validation: structural issues[] detection (validator-agnostic) normalized\n  to {path, code, message} rows in extra.issues, detail joined \"; \"\n- error taxonomy ordering: AuthError 401 passthrough, RbacDenied 403 exact,\n  ValidationError 400 severity HIGH with extra — everything else rethrown\n  to the http-server crash mapping\n- construction-time fail-fast: a misdeclared route never exists\n\nScope honesty: the auth-chain behaviors (user/api_key verification, RBAC\nenforce, MFA, SSE, traffic enforcement) are separate slices — this module\nimplements the mechanical dispatch contract measured on auth:\"public\"\nroutes plus the construction-time declaration validation.",
+      "symbols": [
+        {
+          "name": "Error",
+          "kind": "class",
+          "signature": "",
+          "docstring": "The router's generic construction-failure error — the faithful port of\nthe reference's plain `Error` throws: fail-fast declaration violations\ncarry no taxonomy, only the exact message. The name IS contract surface\n(the golden measures error_name), so it mirrors the reference exactly.",
+          "members": []
+        },
+        {
+          "name": "OAuthError",
+          "kind": "class",
+          "signature": "(oauth_error: 'str', description: 'str', status: 'int' = 400) -> 'None'",
+          "docstring": "RFC 6749/7591 business error — serialized as {error, error_description}.",
+          "members": []
+        },
+        {
+          "name": "RpcRoute",
+          "kind": "class",
+          "signature": "(method: 'RpcMethod', path: 'str', handler: 'Callable[[dict], Awaitable[Any]]', *, auth: 'RpcAuthKind' = 'user', permissions: 'list[str] | None' = None, rbac_mode: 'RpcRbacMode' = 'any', body: 'Callable[[Any], Any] | None' = None, raw_body: 'bool' = False, traffic: 'dict | None' = None, mfa: 'dict | None' = None, streaming: 'str | None' = None, body_format: 'RpcBodyFormat | None' = None, entity_op: 'dict | None' = None, openapi: 'dict | None' = None) -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "ValidationError",
+          "kind": "class",
+          "signature": "(message: 'str', internal_code: 'str' = 'VALIDATION_ERROR', extra: 'dict | None' = None) -> 'None'",
+          "docstring": "Stable machine code surfaced in the RFC 7807 body — FE error handling\nkeys off internal_code, never off the message.",
+          "members": []
+        },
+        {
+          "name": "compile_path",
+          "kind": "function",
+          "signature": "(path: 'str') -> 'tuple[re.Pattern, list[str]]'",
+          "docstring": "Compile `/api/v1/things/:uuid/probe` into a regex plus the ordered\nparam names — positional extraction, exactly the reference semantics.\nTrailing wildcard `:name*` captures zero or more remaining segments\n(optional) and is only legal as the last segment — the reference throws\nbyte-exact otherwise.",
+          "members": []
+        },
+        {
+          "name": "compose_route_handlers",
+          "kind": "function",
+          "signature": "(*handlers)",
+          "docstring": "Ordered composition — each factory handler gets the request until one\nanswers True; composition itself is a route handler and preserves the\nentity→rpc→openapi ordering of make_service_routes. Every member MUST\ncarry the factory brand: arbitrary route functions are rejected at\nconstruction time, never discovered on first traffic.",
+          "members": []
+        },
+        {
+          "name": "is_factory_route_handler",
+          "kind": "function",
+          "signature": "(handler) -> 'bool'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "make_rpc_router",
+          "kind": "function",
+          "signature": "(routes: 'list[RpcRoute]', deps: 'Mapping[str, Any] | None' = None) -> 'Callable[[HttpRequest, HttpResponse], Awaitable[bool]]'",
+          "docstring": "Build a route handler from governed route declarations. Returns True\nwhen a route handled the request, False when no path matched. Fails fast\nat construction time on invalid declarations — an endpoint without\npermissions that isn't explicitly auth:\"public\" never exists.",
+          "members": []
+        },
+        {
+          "name": "to_validation_error",
+          "kind": "function",
+          "signature": "(exc: 'BaseException') -> 'ValidationError'",
+          "docstring": "Wrap a validator throw into a ValidationError. Schema validators dump\ntheir issue list structurally — when the throw carries an issues[] array\n(zod shape, detected structurally so the SDK stays validator-agnostic),\nissues become {path, code, message} rows in extra.issues and detail is\nthe joined human summary.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.secret_vault",
+      "docstring": "SecretVaultReader — python port of the direct-DAL vault read contract.\n\nDriver note: psycopg paramstyle is `%s` — a mechanical driver-level rendering of\nthe same positional parameter contract (`$n` in the TS reference). The semantic\nstatement shape, parameter order and outcomes are the measured contract.\n\nConsumer services read the vault through direct DAL — never over NATS. The\nwriter rotation engine is BE-owned and out of scope for consumer SDKs: rows\nolder than the retention window no longer exist, so everything present\nbelongs to the live key window and readers need no policy knowledge.",
+      "symbols": [
+        {
+          "name": "SecretVaultReader",
+          "kind": "class",
+          "signature": "(pool, schema: str)",
+          "docstring": "Read-only access to vault generations. `pool` is structural: any object\nwith an async `query(text, params)` returning a row-dict sequence — the\nowning DAL supplies it, this module never opens connections.",
+          "members": [
+            {
+              "name": "read_generations",
+              "kind": "method",
+              "signature": "(self, scope: str, name: str) -> dict | None",
+              "docstring": ""
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.service",
+      "docstring": "service.py — virtual entity-CRUD service layer (python port of the sdk\nmakeServiceRoutes semantics), measured against the fabric-spec http-crud\ngolden vectors.\n\nNO server, NO framework — the contract surface is virtual: a request\n{method, path, user, body?, store} is served into {status, body}. Transport\nis fabricated, persistence is recording-backed per the golden invariants.\n\nConstruction rules reverse-engineered from the vectors (never guessed):\n\n* auth is gateway-resolved identity deserialization: user \"none\" means the\n  verified request carries no identity — 401 before anything else.\n* RBAC is declaration-driven: entity actions carry sentinels\n  (_authenticated_user / _authenticated_admin); write ops denied for\n  non-admin identities produce the RBAC envelope, never a generic error.\n* error envelopes are exact: type/title/status/detail/instance/\n  internal_code/severity — strings are contract, transcribed from golden.\n* write-shape validation is strict: the create body must be exactly\n  { entity: {...} } — extra keys reject with the shape detail.\n* persistence is a recording double: SELECT answers the fixture row unless\n  the arranged store is empty; write paths resolve identity first — a\n  vanished row on delete is ERR03, on read plain NOT_FOUND.",
+      "symbols": [
+        {
+          "name": "RecordingStore",
+          "kind": "class",
+          "signature": "(state: 'str')",
+          "docstring": "The persistence double per golden invariants: content-truthful per\nquery shape, fixture rows only, zero wall-clock and zero randomness.",
+          "members": [
+            {
+              "name": "select",
+              "kind": "method",
+              "signature": "(self)",
+              "docstring": ""
+            },
+            {
+              "name": "write_returning",
+              "kind": "method",
+              "signature": "(self)",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "envelope",
+          "kind": "function",
+          "signature": "(status, type_, title, detail, instance, internal_code, severity)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "err_auth",
+          "kind": "function",
+          "signature": "(instance)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "err_not_found",
+          "kind": "function",
+          "signature": "(instance)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "err_rbac",
+          "kind": "function",
+          "signature": "(instance)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "err_validation",
+          "kind": "function",
+          "signature": "(instance)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "err_vanished",
+          "kind": "function",
+          "signature": "(instance)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "fixture_row",
+          "kind": "function",
+          "signature": "(order)",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "serve",
+          "kind": "function",
+          "signature": "(meta: 'dict', method: 'str', path: 'str', user: 'str', body=None, store: 'str' = 'empty')",
+          "docstring": "The virtual router — one entry point, the whole measured surface.\n`meta` is the entity-meta assembly (see entity_meta.py) — RBAC sentinels\nare read from it, never hardcoded.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.service_routes",
+      "docstring": "make_service_routes — python port of the boot-level composition contract.\n\nOne declaration produces entity routers, RPC routers and the OpenAPI handler;\ncustom entity operations are bound at construction and dead CTAs fail fast.\n\nThe declaration surface is TYPED (W-TYPES.1): brick authors construct\nEntityRouteDecl/ServiceRoutesInput objects, never raw dicts. Statically\nchecked by mypy, enforced at construction — a malformed declaration dies\nat the constructor, never at the first request.",
+      "symbols": [
+        {
+          "name": "EntityPermissions",
+          "kind": "class",
+          "signature": "(meta: 'PermissionSpec' = None, list: 'PermissionSpec' = None, export: 'PermissionSpec' = None, create: 'PermissionSpec' = None, duplicate: 'PermissionSpec' = None, bulkDelete: 'PermissionSpec' = None, bulkRestore: 'PermissionSpec' = None, bulkUpdate: 'PermissionSpec' = None, get: 'PermissionSpec' = None, update: 'PermissionSpec' = None, delete: 'PermissionSpec' = None, purge: 'PermissionSpec' = None, restore: 'PermissionSpec' = None, audit: 'PermissionSpec' = None) -> None",
+          "docstring": "Mirror of TS `Partial<Record<EntityAction, readonly string[] | false>>`.\nA None field means the action is UNDECLARED (its route never registers);\nFalse explicitly disables an op that would otherwise default-on.",
+          "members": [
+            {
+              "name": "to_router_vocabulary",
+              "kind": "method",
+              "signature": "(self) -> 'dict'",
+              "docstring": "The router-internal permission map — only declared entries, in the\nfrozen wire vocabulary. None (undeclared) entries never materialize."
+            }
+          ]
+        },
+        {
+          "name": "EntityRouteDecl",
+          "kind": "class",
+          "signature": "(entity_name: 'str', service: 'EntityServiceLike', permissions: 'EntityPermissions', meta: 'dict | None' = None, duplicate: 'Literal[False] | None' = None, schemas: 'EntitySchemas | None' = None, export: 'dict | None' = None, spec: 'EntitySpec | None' = None, nav: 'Literal[False] | None' = None) -> None",
+          "docstring": "Mirror of TS `EntityRouteDecl` — the entity declaration for\nmake_service_routes. `meta` stays an opaque dict in W-TYPES.1 (its deep\ntyping is W-TYPES.3); `export` is opaque pending the export-config wave.",
+          "members": []
+        },
+        {
+          "name": "EntitySchemas",
+          "kind": "class",
+          "signature": "(list_query: 'Callable | None' = None, create_body: 'Callable | None' = None, update_body: 'Callable | None' = None, audit_query: 'Callable | None' = None, duplicate_body: 'Callable | None' = None, export_query: 'Callable | None' = None) -> None",
+          "docstring": "Mirror of TS `EntityRouterConfig.schemas` — plain validator callables.\n`create_body`/`update_body` MUST validate the `{entity}` envelope (strict —\nreject `translations`, mirror of the BE entityOnlyWriteBody).",
+          "members": [
+            {
+              "name": "to_router_vocabulary",
+              "kind": "method",
+              "signature": "(self) -> 'dict'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "EntitySpec",
+          "kind": "class",
+          "signature": "(tag: 'str | None' = None, label: 'str | None' = None, list_response: 'dict | None' = None) -> None",
+          "docstring": "Mirror of TS `EntityRouteDecl.spec` — shapes ONLY the generated OpenAPI\nblock; the router ignores it.",
+          "members": []
+        },
+        {
+          "name": "RpcRoutesEntry",
+          "kind": "class",
+          "signature": "(routes: 'Sequence', deps: 'dict | None' = None) -> None",
+          "docstring": "One RPC route table in the composition input — mirror of TS\n`{ routes, deps }`: the router wiring (e.g. apiKeyPort) rides `deps`.",
+          "members": []
+        },
+        {
+          "name": "ServiceInfo",
+          "kind": "class",
+          "signature": "(title: 'str', version: 'str', description: 'str | None' = None) -> None",
+          "docstring": "OpenAPI document info — title required, version recommended.",
+          "members": []
+        },
+        {
+          "name": "ServiceRoutesInput",
+          "kind": "class",
+          "signature": "(info: 'ServiceInfo', schemas: 'Sequence[str]', server_url: 'str | None' = None, tags: 'Sequence[ServiceTag] | None' = None, entities: 'Sequence[EntityRouteDecl] | None' = None, rpc: 'Sequence | None' = None) -> None",
+          "docstring": "Mirror of TS `ServiceRoutesInput` — the ONE composition declaration.\n`schemas` is the service's owned DB schema list ([0] = owned schema);\n`entities` the typed entity declarations; `rpc` route tables (bare lists\nor RpcRoutesEntry when wiring is needed).",
+          "members": []
+        },
+        {
+          "name": "ServiceTag",
+          "kind": "class",
+          "signature": "(name: 'str', description: 'str | None' = None) -> None",
+          "docstring": "ServiceTag(name: 'str', description: 'str | None' = None)",
+          "members": []
+        },
+        {
+          "name": "make_service_routes",
+          "kind": "function",
+          "signature": "(input_decl: 'ServiceRoutesInput')",
+          "docstring": "Python-native equivalent of makeServiceRoutes. The input is the typed\nServiceRoutesInput contract — served HTTP/OpenAPI output is the measured\nlanguage-neutral contract. A raw dict dies here, at construction.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.sse_writer",
+      "docstring": "SSE writer — port of primebrick-v3-sdk src/sse/sse-writer.ts.\n\nExact wire contract: events are `id:`/`event:`/`data:` lines blank-line\nframed, comments are `: <text>` lines, data is ext-json serialized\n(bigint-safe, single-line). Sends after close are no-ops; close is\nidempotent. The router wraps this writer lazily — writeHead(200,\nSSE_HEADERS) fires on the FIRST send/close, never at construction.",
+      "symbols": [
+        {
+          "name": "SseWriter",
+          "kind": "class",
+          "signature": "(res: primebrick_sdk.http_server.HttpResponse) -> None",
+          "docstring": "",
+          "members": [
+            {
+              "name": "close",
+              "kind": "method",
+              "signature": "(self) -> None",
+              "docstring": ""
+            },
+            {
+              "name": "closed",
+              "kind": "property",
+              "signature": "",
+              "docstring": ""
+            },
+            {
+              "name": "comment",
+              "kind": "method",
+              "signature": "(self, text: str) -> None",
+              "docstring": ""
+            },
+            {
+              "name": "send",
+              "kind": "method",
+              "signature": "(self, event: dict[str, typing.Any]) -> None",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "create_sse_writer",
+          "kind": "function",
+          "signature": "(res: primebrick_sdk.http_server.HttpResponse) -> primebrick_sdk.sse_writer.SseWriter",
+          "docstring": "Eager writer — mirrors the reference: writeHead fires at construction.\nThe router is the one who makes it lazy; handlers never construct this.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.traffic",
+      "docstring": "traffic — port of primebrick-v3-sdk src/http/traffic/rate-limit.ts chain-visible units.\n\nThe Redis-backed port internals (Lua escalation, bucket state) live behind the\nTrafficPort interface and are the infrastructure lane — never here. What this\nmodule ports faithfully: ip-key derivation (canonicalization, trusted-proxy\nCIDR matching, XFF rightmost composition) and the strict shared-config\nvalidation the chain depends on (a config error inside the chain means\nfail-open — validation strictness is therefore contractual).",
+      "symbols": [
+        {
+          "name": "TrafficConfigError",
+          "kind": "class",
+          "signature": "(message: 'str') -> 'None'",
+          "docstring": "Common base class for all non-exit exceptions.",
+          "members": []
+        },
+        {
+          "name": "derive_traffic_ip_key",
+          "kind": "function",
+          "signature": "(remote_address: 'str | None', x_forwarded_for: 'str | None', config: 'dict[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "Mirror of deriveTrafficIpKey — socket canonical first; trusted-proxy\nXFF rightmost composes `socketIp:canonicalXff`; invalid proxy config\ndegrades to socket-only with a once-per-fingerprint warning.",
+          "members": []
+        },
+        {
+          "name": "read_security_rate_limit_config",
+          "kind": "function",
+          "signature": "(raw: 'dict[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "Strict validation mirror of readSecurityRateLimitConfig — the chain\ncalls this on every auth-public request; any throw is caught fail-open.",
+          "members": []
+        }
+      ]
+    }
+  ]
+}
