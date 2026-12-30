@@ -197,6 +197,28 @@ Minimal port for reading config rows — same shape as the TS contract.
 |--------|-----------|-------------|
 | `find_all` | `(self) -> list[dict[str, Any]]` | Return all config rows as &#123;"key": ..., "value": str \| None&#125;. |
 
+## `primebrick_sdk.create_microservice`
+
+create_microservice — python mirror of the sdk boot orchestrator.
+
+### `MigrationState() -> None`
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `create_microservice` | `(*, service_name: str, service_display_name: str, service_description: str, icon: str, icon_type: str, schemas: list[str], part_of: str, env_schema: dict[str, typing.Any] \| None, init_dal: Callable[[], Any], dal_close: Callable[[], Awaitable[NoneType]], dal_pool: Callable[[], Any], config_repository_adapter: Callable[[], Any], auth_config_port: Callable[[], Any], health_check_port: Callable[[], Any], route_handler: Any, internal_provenance: str, endpoints: dict[str, str], nav: dict[str, typing.Any] \| None = None, db_patches: dict[str, typing.Any] \| None = None, db_banner: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None, on_ready: Optional[Callable[[], Awaitable[NoneType]]] = None, mesh_sync_port: Optional[Callable[[], Awaitable[NoneType]]] = None, sequence_revive: dict[str, typing.Any] \| None = None) -> dict[str, typing.Any]` |  |
+
+## `primebrick_sdk.entity_export`
+
+entity_export — ONE entity-wide export pipeline, python port.
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `default_export_columns` | `(meta: dict[str, Any]) -> list[dict[str, Any]]` |  |
+| `export_field_metadata` | `(col: dict[str, Any]) -> dict[str, Any]` | Byte-mirror of the reference derivation — the meta knows, the export |
+| `humanize` | `(key: str) -> str` |  |
+| `iana_helper_fields` | `(meta: dict[str, Any]) -> set[str]` |  |
+| `stream_entity_export` | `(opts: dict[str, Any], query: dict[str, Any], res: Any) -> None` |  |
+
 ## `primebrick_sdk.entity_field_validator`
 
 entity_field_validator — the server-side twin of the FE form schema
@@ -266,6 +288,23 @@ dal_error_mapper.py — shared DAL → RFC 7807 error mapper (python port).
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `map_dal_error` | `(err: Any, instance: str \| None = None) -> dict \| None` | Map a DAL error to an RFC 7807 response &#123;"status", "body"&#125;. |
+
+## `primebrick_sdk.export_engine`
+
+export_engine — python port of the template-based export renderer.
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `export_csv` | `(template_path: str, output_stream: Any, config: dict[str, Any]) -> None` | csv export — byte-mirror of the reference canonical contract |
+| `export_data_with_template_to_stream` | `(template_path: str, output_stream: Any, file_type: str, config: dict[str, Any]) -> None` |  |
+| `export_html` | `(template_path: str, output_stream: Any, config: dict[str, Any]) -> None` |  |
+| `export_xlsx` | `(template_path: str, output_stream: Any, config: dict[str, Any]) -> None` |  |
+| `handlebars_escape` | `(value: Any) -> str` |  |
+| `load_translations` | `(locale: str) -> dict[str, str]` |  |
+| `preprocess_template` | `(template: str) -> str` |  |
+| `render_handlebars_subset` | `(template: str, context: dict[str, Any], data: list[dict[str, Any]]) -> str` | The measured Handlebars surface: &#123;&#123;#each data&#125;&#125; blocks plus escaped |
+| `resolve_field_name` | `(field_name: str, field_mapping: dict[str, str]) -> str` |  |
+| `resolve_translation` | `(translation_key: str, field_mapping: dict[str, str], translations: dict[str, str]) -> str` |  |
 
 ## `primebrick_sdk.export_helpers`
 
@@ -501,6 +540,36 @@ Token missing/invalid/expired/used/wrong-action/wrong-user — all map to the sa
 | `assert_mfa_step_up` | `(headers: Mapping[str, str], spec: Mapping[str, str], user: Mapping[str, Any] \| None, consume: MfaConsumeFn = <function consume_mfa_action_authorization>) -> None` | Assert the request carries a valid, consumable action authorization for |
 | `consume_mfa_action_authorization` | `(token: str, action: str, target_resource: str) -> Mapping[str, Any]` | Default consume — the governed correlation call to the BE. The NATS |
 
+## `primebrick_sdk.nats_events`
+
+Entity-events NATS port — python implementation of the fabric contract.
+
+### `NatsEntityEventPort(js, key_provider: MessageKeyProvider, service_code: str)`
+
+The EntityEventPort the dal emits through — stamps `service`/`subject` onto the draft (the repo knows neither), publishes JetStream-durable, envelope-sealed. Fire-and-forget isolation is the CALLER's contract; this port raises its own failures honestly.
+
+| Member | Signature | Description |
+|--------|-----------|-------------|
+| `emit` | `(self, draft: dict) -> int` |  |
+
+### `SyncFireAndForgetEventPort(async_port, loop)`
+
+The sync fire-and-forget adapter the dal layer consumes. Wraps the async NatsEntityEventPort: emit(draft) schedules the coroutine onto the loop captured at wiring time — from any thread (production writes run in asyncio.to_thread workers) — and returns immediately. Failures surface in the done-callback exactly like the reference `.catch(logger)` seam: loud on stderr, never in the write path.
+
+| Member | Signature | Description |
+|--------|-----------|-------------|
+| `emit` | `(self, draft) -> None` |  |
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `ensure_entity_events_stream` | `(js) -> None` |  |
+| `entity_event_subject` | `(service_code: str, entity: str, uuid_value: str) -> str` |  |
+| `get_entity_event_port` | `()` | The composition-time read seam — services pass this into |
+| `make_nats_entity_event_port` | `(js, key_provider: MessageKeyProvider, service_code: str) -> NatsEntityEventPort` |  |
+| `seal_message` | `(key: bytes, generation: int, payload, headers: dict) -> str` | Frame payload+headers as ext-json `{p, h}`, seal AES-256-GCM, return |
+| `set_entity_event_port` | `(port) -> None` |  |
+| `wire_entity_events` | `(nc, pool, *, service_code: str)` | The boot wiring — mirror of wireEntityEventEmission + the onConnect |
+
 ## `primebrick_sdk.nav_derivation`
 
 nav_derivation — the facade wire: the SAME entity declarations that build
@@ -551,6 +620,16 @@ Thrown when the RBAC check fails — message carries the missing list, the wire 
 | `is_permission_granted` | `(user_permissions: Iterable[str], required_permission: str) -> bool` | Exact match first (fast path), then wildcard patterns — the user |
 | `matches_wildcard` | `(pattern: str, permission: str) -> bool` |  |
 | `wildcard_to_regex` | `(pattern: str) -> re.Pattern` | `*` matches any sequence — the reference wildcard semantics. |
+
+## `primebrick_sdk.redis_client`
+
+Redis client factory — singleton SYNC client, python mirror of the
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `close_redis_client` | `() -> None` | Graceful shutdown — safe to call multiple times. |
+| `create_redis_client` | `(url: str)` | Create (or return the existing) singleton client. The reference's |
+| `get_redis_client` | `()` | Existing singleton client, or None if never created. |
 
 ## `primebrick_sdk.rpc_router`
 
@@ -614,6 +693,29 @@ The persistence double per golden invariants: content-truthful per query shape, 
 | `fixture_row` | `(order)` |  |
 | `serve` | `(meta: dict, method: str, path: str, user: str, body=None, store: str = 'empty')` | The virtual router — one entry point, the whole measured surface. |
 
+## `primebrick_sdk.service_registrar`
+
+Service lifecycle registrar — python implementation of the fabric contract.
+
+### `ServiceRegistrar(nc: Any, key_provider: MessageKeyProvider, config: dict[str, Any], health_check: HealthCheckFn | None = None, *, pkg_name: str, capabilities: list[str] | None = None) -> None`
+
+Python mirror of the sdk ServiceRegistrar lifecycle boundary.
+
+| Member | Signature | Description |
+|--------|-----------|-------------|
+| `register` | `(self) -> None` | Register through service.register request/reply, retrying forever |
+| `send_heartbeat` | `(self) -> None` |  |
+| `start_heartbeat` | `(self) -> asyncio.Task[None]` | Start heartbeat as a cancellable asyncio task. The first emission is |
+| `stop_heartbeat` | `(self) -> None` |  |
+| `unregister` | `(self) -> None` |  |
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `call_nats` | `(nc: Any, key_provider: MessageKeyProvider, subject: str, payload: Any, *, timeout_ms: int = 5000, headers: dict[str, str] \| None = None) -> Any` | Caller side of the fabric correlation-reply pattern. |
+| `decode_inbound_message` | `(key_provider: MessageKeyProvider, payload: bytes) -> Any` | Open a sealed inbound fabric frame and return its business payload. |
+| `encode_outbound_message` | `(key_provider: MessageKeyProvider, payload: Any, headers: dict[str, str] \| None = None) -> bytes` | Encode the fabric outbound frame: ext-json plaintext inside the sealed |
+| `publish_ephemeral_lossy` | `(nc: Any, key_provider: MessageKeyProvider, subject: str, payload: Any, headers: dict[str, str] \| None = None) -> None` | Core-NATS fire-and-forget publish — the only legitimate primitive for |
+
 ## `primebrick_sdk.service_routes`
 
 make_service_routes — python port of the boot-level composition contract.
@@ -659,6 +761,17 @@ Mirror of TS `ServiceRoutesInput` — the ONE composition declaration. `schemas`
 | Function | Signature | Description |
 |----------|-----------|-------------|
 | `make_service_routes` | `(input_decl: ServiceRoutesInput)` | Python-native equivalent of makeServiceRoutes. The input is the typed |
+
+## `primebrick_sdk.shared_config`
+
+Shared config protocol — python port of the fabric config-resolution
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `fetch_shared_config` | `(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any]` | Fetch the BE-owned shared config through the governed correlation. |
+| `get_shared_config` | `() -> dict[str, Any]` | Mirror of the reference getSharedConfig: throws when uninitialized — |
+| `set_shared_config` | `(config: dict[str, Any]) -> None` | Populate the in-process shared-config cache — the boot sequence fills |
+| `subscribe_config_changed` | `(nc: Any, key_provider: MessageKeyProvider, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> Any` | Subscribe to config.changed broadcasts — unqueued, every instance |
 
 ## `primebrick_sdk.sse_writer`
 

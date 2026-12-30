@@ -90,6 +90,23 @@ class TestSerializerDx(unittest.TestCase):
             user = deserialize_auth_user_from_headers({"x-user-is-admin": other}, CONFIG)
             self.assertIs(user["is_admin"], False)
 
+    def test_org_team_scoped_roundtrip_exact(self):
+        user = {**FULL_USER, "org_uuid": "org-1", "team_uuids": ["t1", "t2"]}
+        headers = serialize_auth_user_to_headers(user, CONFIG)
+        self.assertEqual(headers["x-user-org-uuid"], "org-1")
+        self.assertEqual(headers["x-user-team-uuids"], "t1,t2")
+        back = deserialize_auth_user_from_headers(headers, CONFIG)
+        self.assertEqual(back["org_uuid"], "org-1")
+        self.assertEqual(back["team_uuids"], ["t1", "t2"])
+
+    def test_empty_team_uuids_emit_no_header_but_deserialize_always_present(self):
+        user = {**FULL_USER, "team_uuids": []}
+        headers = serialize_auth_user_to_headers(user, CONFIG)
+        self.assertNotIn("x-user-team-uuids", headers)
+        back = deserialize_auth_user_from_headers(headers, CONFIG)
+        self.assertEqual(back["team_uuids"], [])
+        self.assertIsNone(back["org_uuid"])
+
     def test_custom_header_name_overrides(self):
         config = {"mode": "GATEWAY", "gateway": {"headers": {"user_id": "x-custom-uid"}}}
         headers = serialize_auth_user_to_headers(FULL_USER, config)

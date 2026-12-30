@@ -10,7 +10,7 @@
     },
     {
       "name": "primebrick_sdk.api_key",
-      "docstring": "API key verification — machine-to-machine auth with RBAC. Python port of\nthe reference contract measured by golden/route-apikey-auth.\n\nAPI keys are first-class auth credentials mapped to permissions. Keys are\nnever stored in plaintext: lookup is by SHA-256 hex of the presented key.\n\nHeader contract:\n  - `Authorization: ApiKey <key>`\n  - `Authorization: Bearer <key>` — ONLY when the key starts with \"pbk_\"\n\nOrdered taxonomy (the order IS the contract):\n  missing header / wrong format / empty  → AUTH_API_KEY_MISSING\n  unknown hash                           → AUTH_API_KEY_INVALID\n  is_active false                        → AUTH_API_KEY_INACTIVE\n  expires_at in the past                 → AUTH_API_KEY_EXPIRED",
+      "docstring": "API key verification — machine-to-machine auth with RBAC. Python port of\nthe reference contract measured by golden/route-apikey-auth.\n\nAPI keys are first-class auth credentials mapped to permissions. Keys are\nnever stored in plaintext: lookup is by SHA-256 hex of the presented key.\n\nHeader contract:\n  - `Authorization: ApiKey <key>`\n  - `Authorization: Bearer <key>` — ONLY when the key starts with \"pbk_\"\n\nR3 actor grammar: the key identifies as `machine:<uuid>` — the namespaced\nactor family of the platform (system:<code>, machine:<uuid>) — never the\nlegacy `apikey:` shape.\n\nOrdered taxonomy (the order IS the contract):\n  missing header / wrong format / empty  → AUTH_API_KEY_MISSING\n  unknown hash                           → AUTH_API_KEY_INVALID\n  is_active false                        → AUTH_API_KEY_INACTIVE\n  expires_at in the past                 → AUTH_API_KEY_EXPIRED",
       "symbols": [
         {
           "name": "ApiKeyPort",
@@ -501,6 +501,67 @@
       ]
     },
     {
+      "name": "primebrick_sdk.create_microservice",
+      "docstring": "create_microservice — python mirror of the sdk boot orchestrator.\n\nMeasured-contract scope: the boot ordering, config/auth/vault/NATS wiring,\nmigration degraded gate with heartbeat-driven remediation, deferred memoized\non_ready, factory-brand route enforcement, registration and graceful shutdown\nexactly as the boot-orchestration golden surface measures them. Docs-pack\nemission, telemetry pipelines and cache wiring are TS build-time/deployment\nconcerns outside the measured surface.",
+      "symbols": [
+        {
+          "name": "MigrationState",
+          "kind": "class",
+          "signature": "() -> None",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "create_microservice",
+          "kind": "function",
+          "signature": "(*, service_name: str, service_display_name: str, service_description: str, icon: str, icon_type: str, schemas: list[str], part_of: str, env_schema: dict[str, typing.Any] | None, init_dal: Callable[[], Any], dal_close: Callable[[], Awaitable[NoneType]], dal_pool: Callable[[], Any], config_repository_adapter: Callable[[], Any], auth_config_port: Callable[[], Any], health_check_port: Callable[[], Any], route_handler: Any, internal_provenance: str, endpoints: dict[str, str], nav: dict[str, typing.Any] | None = None, db_patches: dict[str, typing.Any] | None = None, db_banner: Optional[Callable[[], Awaitable[dict[str, Any]]]] = None, on_ready: Optional[Callable[[], Awaitable[NoneType]]] = None, mesh_sync_port: Optional[Callable[[], Awaitable[NoneType]]] = None, sequence_revive: dict[str, typing.Any] | None = None) -> dict[str, typing.Any]",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.entity_export",
+      "docstring": "entity_export — ONE entity-wide export pipeline, python port.\n\nThe route-level contract mirrors streamEntityExport: response headers, file\nnaming, template selection and meta-derived ExportConfig. Export rows come\nfrom service.stream(query), the same filter surface as list.",
+      "symbols": [
+        {
+          "name": "default_export_columns",
+          "kind": "function",
+          "signature": "(meta: 'dict[str, Any]') -> 'list[dict[str, Any]]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "export_field_metadata",
+          "kind": "function",
+          "signature": "(col: 'dict[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "Byte-mirror of the reference derivation — the meta knows, the export\nnever asks (export-formatting-engine lane Fase 2, user-ratified forks):\nboolean/dateonly/currency/percentage/precision derive from type/uom/pg_type\nwith zero dev declaration.",
+          "members": []
+        },
+        {
+          "name": "humanize",
+          "kind": "function",
+          "signature": "(key: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "iana_helper_fields",
+          "kind": "function",
+          "signature": "(meta: 'dict[str, Any]') -> 'set[str]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "stream_entity_export",
+          "kind": "function",
+          "signature": "(opts: 'dict[str, Any]', query: 'dict[str, Any]', res: 'Any') -> 'None'",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
       "name": "primebrick_sdk.entity_field_validator",
       "docstring": "entity_field_validator — the server-side twin of the FE form schema\n(python port of primebrick-v3-sdk/src/http/entity-field-validator.ts).\n\n`entity_field_validator(meta)` validates the `{entity, translations?}` write\nenvelope strictly and runs `check_entity_fields` (core) on the entity — the\nSAME predicates the form binds into zod. Enforcement by default: the entity\nrouter wires this as the create/update body validator whenever the caller\ndeclares `meta` and passes no explicit schema — meta-declared field rules\nare enforced server-side without per-service wiring. A hand schema still\nwins shape — but `assert_derived_entity_fields` is the entity CONTRACT:\nit can never be bypassed by declaring an explicit schema, and runs on the\nRAW wire entity (the predicate reads wire values, never coerced ones).",
       "symbols": [
@@ -729,6 +790,82 @@
           "kind": "function",
           "signature": "(err: 'Any', instance: 'str | None' = None) -> 'dict | None'",
           "docstring": "Map a DAL error to an RFC 7807 response {\"status\", \"body\"}.\nReturns None for errors the DAL does not own (caller falls back to its\nown error path — ApiError, database-unavailable, generic 500…).",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.export_engine",
+      "docstring": "export_engine — python port of the template-based export renderer.\n\nopenpyxl is the ratified xlsx adapter (W16c user decision). The observable\ncontract is the HTTP/user-facing workbook semantics, not openpyxl internals:\nthis module deliberately mirrors the reference renderer's row/table behavior,\nincluding the fact that data-row template number formats are not preserved in\nthe stream path while ExcelJS assigns mm-dd-yy to Date cells.",
+      "symbols": [
+        {
+          "name": "export_csv",
+          "kind": "function",
+          "signature": "(template_path: 'str', output_stream: 'Any', config: 'dict[str, Any]') -> 'None'",
+          "docstring": "csv export — byte-mirror of the reference canonical contract\n(user-ratified design 2026-12-17): csv is a DATA surface. The dialect is\nowned by the stdlib csv writer (RFC 4180 minimal quoting, CRLF record\nterminators — stdlib quotes bare-LF fields exactly like the reference\nengine's additive quoted_match) with the UTF-8 BOM emitted once at stream\nstart. Type serialization is upstream per-cell through serialize_csv_value\nover the RAW record: apply_timezone never runs in the csv path — the\ninstant is the value, wall-clock conversion is xlsx/html rendering.",
+          "members": []
+        },
+        {
+          "name": "export_data_with_template_to_stream",
+          "kind": "function",
+          "signature": "(template_path: 'str', output_stream: 'Any', file_type: 'str', config: 'dict[str, Any]') -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "export_html",
+          "kind": "function",
+          "signature": "(template_path: 'str', output_stream: 'Any', config: 'dict[str, Any]') -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "export_xlsx",
+          "kind": "function",
+          "signature": "(template_path: 'str', output_stream: 'Any', config: 'dict[str, Any]') -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "handlebars_escape",
+          "kind": "function",
+          "signature": "(value: 'Any') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "load_translations",
+          "kind": "function",
+          "signature": "(locale: 'str') -> 'dict[str, str]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "preprocess_template",
+          "kind": "function",
+          "signature": "(template: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "render_handlebars_subset",
+          "kind": "function",
+          "signature": "(template: 'str', context: 'dict[str, Any]', data: 'list[dict[str, Any]]') -> 'str'",
+          "docstring": "The measured Handlebars surface: {{#each data}} blocks plus escaped\nvariable interpolation. Blocks are processed before root variables.",
+          "members": []
+        },
+        {
+          "name": "resolve_field_name",
+          "kind": "function",
+          "signature": "(field_name: 'str', field_mapping: 'dict[str, str]') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "resolve_translation",
+          "kind": "function",
+          "signature": "(translation_key: 'str', field_mapping: 'dict[str, str]', translations: 'dict[str, str]') -> 'str'",
+          "docstring": "",
           "members": []
         }
       ]
@@ -1497,6 +1634,89 @@
       ]
     },
     {
+      "name": "primebrick_sdk.nats_events",
+      "docstring": "Entity-events NATS port — python implementation of the fabric contract.\n\nContract sources (never re-invented here):\n- subject shape `events.<service>.<entity>.<uuid>` — the action lives in the\n  payload, never in the subject\n- stream ENTITY_EVENTS: filter `events.>`, max age 72h, per-subject 100,\n  discard old — ensure is idempotent at boot\n- wire: envelope-only, AES-256-GCM sealed — plaintext on the wire is rejected\n  by construction; the frame is ext-json `{p, h}`\n- key derivation: `enc_key(gen) = HMAC-SHA256(partA, partB + \":\" + gen)` —\n  the split-key dual-control model; partA is the fleet compile-time constant,\n  partB never transits on NATS\n\nMeasured against primebrick-v3-fabric-spec golden/events/vectors.json through\nthe python events testee — conformance is empirical, never asserted.",
+      "symbols": [
+        {
+          "name": "NatsEntityEventPort",
+          "kind": "class",
+          "signature": "(js, key_provider: 'MessageKeyProvider', service_code: 'str')",
+          "docstring": "The EntityEventPort the dal emits through — stamps `service`/`subject`\nonto the draft (the repo knows neither), publishes JetStream-durable,\nenvelope-sealed. Fire-and-forget isolation is the CALLER's contract;\nthis port raises its own failures honestly.",
+          "members": [
+            {
+              "name": "emit",
+              "kind": "method",
+              "signature": "(self, draft: 'dict') -> 'int'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "SyncFireAndForgetEventPort",
+          "kind": "class",
+          "signature": "(async_port, loop)",
+          "docstring": "The sync fire-and-forget adapter the dal layer consumes. Wraps the\nasync NatsEntityEventPort: emit(draft) schedules the coroutine onto the\nloop captured at wiring time — from any thread (production writes run in\nasyncio.to_thread workers) — and returns immediately. Failures surface\nin the done-callback exactly like the reference `.catch(logger)` seam:\nloud on stderr, never in the write path.",
+          "members": [
+            {
+              "name": "emit",
+              "kind": "method",
+              "signature": "(self, draft) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "ensure_entity_events_stream",
+          "kind": "function",
+          "signature": "(js) -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "entity_event_subject",
+          "kind": "function",
+          "signature": "(service_code: 'str', entity: 'str', uuid_value: 'str') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "get_entity_event_port",
+          "kind": "function",
+          "signature": "()",
+          "docstring": "The composition-time read seam — services pass this into\nmake_entity_service(event_port=...). None before wiring: writes are\neventless by construction, exactly like the reference.",
+          "members": []
+        },
+        {
+          "name": "make_nats_entity_event_port",
+          "kind": "function",
+          "signature": "(js, key_provider: 'MessageKeyProvider', service_code: 'str') -> 'NatsEntityEventPort'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "seal_message",
+          "kind": "function",
+          "signature": "(key: 'bytes', generation: 'int', payload, headers: 'dict') -> 'str'",
+          "docstring": "Frame payload+headers as ext-json `{p, h}`, seal AES-256-GCM, return\nthe envelope as an ext-json string — the exact bytes that cross the wire.\n`iv` randomness is OS-level (contract: 12 random bytes per message).",
+          "members": []
+        },
+        {
+          "name": "set_entity_event_port",
+          "kind": "function",
+          "signature": "(port) -> 'None'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "wire_entity_events",
+          "kind": "function",
+          "signature": "(nc, pool, *, service_code: 'str')",
+          "docstring": "The boot wiring — mirror of wireEntityEventEmission + the onConnect\neffects, adapted to the already-connected python boot order (nats connect\nprecedes this call by construction):\n\n1. ensure the ENTITY_EVENTS stream (idempotent — 72h / 100-per-subject /\n   discard-old, the contract shape);\n2. construct the async emission port over the PROCESS key provider (the\n   same singleton the fabric message sealing already uses — entity events\n   are fabric-sealed traffic, never a second key chain);\n3. wrap it sync fire-and-forget on the RUNNING loop and install the\n   singleton every service composition reads.\n\nReturns the installed port. Never raises for stream/provider absence —\nemission degrades to loud-isolated failures at first traffic, exactly\nthe reference tolerance; the singleton is installed regardless so a late\nvault self-heal closes the gap without a re-wire.",
+          "members": []
+        }
+      ]
+    },
+    {
       "name": "primebrick_sdk.nav_derivation",
       "docstring": "nav_derivation — the facade wire: the SAME entity declarations that build\nthe routes also derive the module's navigation leaves, so an entity can never\nbe served-but-invisible again.\n\nPython mirror of `@primebrick/sdk` `http/derive-entity-nav.ts`. Recognition\nis structural, never import-based: the service object exposes the entity\nclass's derived markers as attributes — `relation_facet`/`dict_facet`/\n`table_name` — mirroring the getters dal-pg exposes on every TS\nDomainService.\n\n    service[\"relation_facet\"]  -> NEVER a leaf — bridge/edge entities (the\n                                  CRUD API stays for machine consumers)\n    service[\"dict_facet\"]      -> one `dict` leaf under the recursive\n                                  settings/enumerators group path\n    otherwise                  -> standard list leaf in the module's\n                                  operational placement + `create` route when\n                                  `permissions.create` is declared\n\nOpt-out: `nav: false` on the decl — the entity keeps its routes but\ncontributes no leaf (the ONLY escape hatch; absence must be chosen).\n\nDerivation is TOTAL and unconditional (user-ratified 2026-11-27): an authored\nleaf is a COSMETIC override carrier only — icon/label/order/default merge\nonto the derived leaf by href, they NEVER suppress the autowire, NEVER change\na route, NEVER change a page kind.\n\nFidelity rules that are contract, not style:\n- object key insertion order mirrors the TS object-literal order byte-for-byte\n  (the conformance comparison is key-order sensitive)\n- error messages are byte-exact the reference text — they are measured golden\n  output, em-dashes included (a candidate divergence — python facet guidance\n  vs dal-pg getter references — is ledgered for user decision, never\n  silently resolved)",
       "symbols": [
@@ -1635,6 +1855,33 @@
           "kind": "function",
           "signature": "(pattern: 'str') -> 're.Pattern'",
           "docstring": "`*` matches any sequence — the reference wildcard semantics.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.redis_client",
+      "docstring": "Redis client factory — singleton SYNC client, python mirror of the\nreference cache/redis-client.ts (W-FLE.3 boot wiring).\n\nWhy sync-shaped: the python consumers (the FLE mesh machinery of W-FLE.2)\nare sync-shaped by port decision, and the brick threading model dispatches\nevery blocking call through asyncio.to_thread — a sync client inside the\nthread is the coherent shape, zero async bridging. The connection itself is\nmilliseconds-fast, so the boot wiring pays no event-loop stall worth\nmeasuring; connect failures throw to the caller who warns-and-continues,\nexactly like the reference.\n\nThe URL is passed in by the caller — it arrives through the shared config\nthe BE publishes (`config.get` over NATS); the sdk NEVER reads env for\nredis, exactly like the reference: the only env-sourced setting in any\nbrick is the PG connection string.\n\nScope honesty: the reference module also feeds the cache port/decorators —\npython bricks do not cache yet, so this module carries exactly the client\nsingleton the FLE mesh rendezvous consumes. When the cache plane lands in\npython, it consumes the same singleton — one client per process, never two.",
+      "symbols": [
+        {
+          "name": "close_redis_client",
+          "kind": "function",
+          "signature": "() -> 'None'",
+          "docstring": "Graceful shutdown — safe to call multiple times.",
+          "members": []
+        },
+        {
+          "name": "create_redis_client",
+          "kind": "function",
+          "signature": "(url: 'str')",
+          "docstring": "Create (or return the existing) singleton client. The reference's\nboot-time bound (refuse to hang the service on an unreachable URL)\nmirrors here as a short connect timeout on the first ping: inside dev\ncontainers the BE-shared loopback URL can be the container itself —\nwarn-and-continue must actually fire.",
+          "members": []
+        },
+        {
+          "name": "get_redis_client",
+          "kind": "function",
+          "signature": "()",
+          "docstring": "Existing singleton client, or None if never created.",
           "members": []
         }
       ]
@@ -1811,6 +2058,78 @@
       ]
     },
     {
+      "name": "primebrick_sdk.service_registrar",
+      "docstring": "Service lifecycle registrar — python implementation of the fabric contract.\n\nContract measured by primebrick-v3-fabric-spec golden/service-lifecycle:\nregister is a sealed request/reply retried forever until the BE acks it,\nheartbeat is immediate-first and fire-and-forget, unregister is fire-and-forget.\nThe crypto/envelope primitives are reused from nats_events.py and core-py —\nnever re-implemented here.",
+      "symbols": [
+        {
+          "name": "ServiceRegistrar",
+          "kind": "class",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', config: 'dict[str, Any]', health_check: 'HealthCheckFn | None' = None, *, pkg_name: 'str', capabilities: 'list[str] | None' = None) -> 'None'",
+          "docstring": "Python mirror of the sdk ServiceRegistrar lifecycle boundary.\n\nPackage identity is explicit in python: auto-deriving package.json is a\nTypeScript ergonomics detail, while the contractual surface is the payload\nshape. `config` uses the snake_case wire vocabulary of this package.",
+          "members": [
+            {
+              "name": "register",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": "Register through service.register request/reply, retrying forever\nuntil the BE acknowledges. A service that never registers does not exist\nto the platform, so this coroutine intentionally never resolves on refusal."
+            },
+            {
+              "name": "send_heartbeat",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "start_heartbeat",
+              "kind": "method",
+              "signature": "(self) -> 'asyncio.Task[None]'",
+              "docstring": "Start heartbeat as a cancellable asyncio task. The first emission is\nimmediate by construction — the register ack already proved the BE listens."
+            },
+            {
+              "name": "stop_heartbeat",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            },
+            {
+              "name": "unregister",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "call_nats",
+          "kind": "function",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', subject: 'str', payload: 'Any', *, timeout_ms: 'int' = 5000, headers: 'dict[str, str] | None' = None) -> 'Any'",
+          "docstring": "Caller side of the fabric correlation-reply pattern.\n\nPrivate inbox subscription first, sealed publish with reply subject, bounded\nwait. NATS no-responders is a fast failure (503 headers-only reply); timeout\nand reply-error envelopes reject honestly. The response payload is opened\nthrough the same envelope contract as every other fabric message.",
+          "members": []
+        },
+        {
+          "name": "decode_inbound_message",
+          "kind": "function",
+          "signature": "(key_provider: 'MessageKeyProvider', payload: 'bytes') -> 'Any'",
+          "docstring": "Open a sealed inbound fabric frame and return its business payload.\nPlaintext or unauthenticated content is rejected by open_envelope/ext-json —\nthere is no plaintext fallback.",
+          "members": []
+        },
+        {
+          "name": "encode_outbound_message",
+          "kind": "function",
+          "signature": "(key_provider: 'MessageKeyProvider', payload: 'Any', headers: 'dict[str, str] | None' = None) -> 'bytes'",
+          "docstring": "Encode the fabric outbound frame: ext-json plaintext inside the sealed\nenvelope, envelope itself ext-json encoded. Transport-header splitting is\nout of scope for the lifecycle surface — lifecycle carries no auth headers.",
+          "members": []
+        },
+        {
+          "name": "publish_ephemeral_lossy",
+          "kind": "function",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', subject: 'str', payload: 'Any', headers: 'dict[str, str] | None' = None) -> 'None'",
+          "docstring": "Core-NATS fire-and-forget publish — the only legitimate primitive for\nlifecycle presence frames. No persistence, no redelivery, no ack.",
+          "members": []
+        }
+      ]
+    },
+    {
       "name": "primebrick_sdk.service_routes",
       "docstring": "make_service_routes — python port of the boot-level composition contract.\n\nOne declaration produces entity routers, RPC routers and the OpenAPI handler;\ncustom entity operations are bound at construction and dead CTAs fail fast.\n\nThe declaration surface is TYPED (W-TYPES.1): brick authors construct\nEntityRouteDecl/ServiceRoutesInput objects, never raw dicts. Statically\nchecked by mypy, enforced at construction — a malformed declaration dies\nat the constructor, never at the first request.",
       "symbols": [
@@ -1889,6 +2208,40 @@
           "kind": "function",
           "signature": "(input_decl: 'ServiceRoutesInput')",
           "docstring": "Python-native equivalent of makeServiceRoutes. The input is the typed\nServiceRoutesInput contract — served HTTP/OpenAPI output is the measured\nlanguage-neutral contract. A raw dict dies here, at construction.",
+          "members": []
+        }
+      ]
+    },
+    {
+      "name": "primebrick_sdk.shared_config",
+      "docstring": "Shared config protocol — python port of the fabric config-resolution\ncontract. NATS `config.get` governed correlation-reply + `config.changed`\nbroadcast, exactly as the TS reference:\n\n- fetch_shared_config is best-effort BY CONSTRUCTION: any failure (no\n  responders, timeout, reply error, undecodable frame) degrades to an empty\n  dict — a service must never crash because shared config is unavailable.\n- config.changed is an unqueued fire-and-forget broadcast: every service\n  instance must receive it.",
+      "symbols": [
+        {
+          "name": "fetch_shared_config",
+          "kind": "function",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider') -> 'dict[str, Any]'",
+          "docstring": "Fetch the BE-owned shared config through the governed correlation.\n\nBest-effort: returns {} if the BE doesn't respond, times out or the\nreply is an error envelope. The caller checks individual fields rather\nthan assuming the whole object is populated.",
+          "members": []
+        },
+        {
+          "name": "get_shared_config",
+          "kind": "function",
+          "signature": "() -> 'dict[str, Any]'",
+          "docstring": "Mirror of the reference getSharedConfig: throws when uninitialized —\ninside the traffic chain that throw is caught fail-open by construction.",
+          "members": []
+        },
+        {
+          "name": "set_shared_config",
+          "kind": "function",
+          "signature": "(config: 'dict[str, Any]') -> 'None'",
+          "docstring": "Populate the in-process shared-config cache — the boot sequence fills\nthis after fetch; the traffic chain reads it on every auth-public request.",
+          "members": []
+        },
+        {
+          "name": "subscribe_config_changed",
+          "kind": "function",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', handler: 'Callable[[dict[str, Any]], Awaitable[None]]') -> 'Any'",
+          "docstring": "Subscribe to config.changed broadcasts — unqueued, every instance\nreceives. The frame must open through the fabric envelope; malformed or\nunauthenticated traffic is a no-op, never a trigger.",
           "members": []
         }
       ]

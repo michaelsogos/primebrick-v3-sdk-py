@@ -88,7 +88,7 @@ class TestTaxonomy(unittest.TestCase):
     def test_future_expiry_passes(self):
         future = datetime.now(timezone.utc) + timedelta(hours=1)
         user = run(verify_api_key({"authorization": "ApiKey pbk_x"}, Port(record(expires_at=future))))
-        self.assertEqual(user["id"], "apikey:u1")
+        self.assertEqual(user["id"], "machine:u1")
 
     def test_naive_expiry_treated_as_utc(self):
         future = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=1)
@@ -100,14 +100,14 @@ class TestUserShape(unittest.TestCase):
     def test_normal_user_shape(self):
         user = run(verify_api_key({"authorization": "ApiKey pbk_x"}, Port(record())))
         self.assertEqual(user, {
-            "id": "apikey:u1", "idp_code": "apikey:u1", "email": None, "name": "n",
+            "id": "machine:u1", "idp_code": "machine:u1", "email": None, "name": "n",
             "roles": [], "permissions": ["p.read"], "is_admin": False, "is_system": False,
             "idp_org": None, "idp_username": None,
         })
 
     def test_system_user_shape(self):
         user = run(verify_api_key({"authorization": "ApiKey pbk_x"}, Port(record(is_system=True))))
-        self.assertEqual(user["id"], "system")
+        self.assertEqual(user["id"], "machine:u1")
         self.assertEqual(user["permissions"], ["*"])
         self.assertEqual(user["is_system"], True)
 
