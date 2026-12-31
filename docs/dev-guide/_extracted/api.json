@@ -2111,7 +2111,7 @@
         {
           "name": "SecretVaultReader",
           "kind": "class",
-          "signature": "(pool, schema: str)",
+          "signature": "(pool, schema: str, mesh_store=None)",
           "docstring": "Read-only access to vault generations. `pool` is structural: any object\nwith an async `query(text, params)` returning a row-dict sequence — the\nowning DAL supplies it, this module never opens connections.",
           "members": [
             {
@@ -2121,6 +2121,13 @@
               "docstring": ""
             }
           ]
+        },
+        {
+          "name": "VaultUnwrapUnavailableError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "Custody fail-closed violation (wave-5, FLE piece-11 ratified) — python\nmirror of the TS reference class. A wrapped row cannot be opened: the mesh\nroot generation that sealed it is absent from the local RAM view (never\nsynced, retired, or the reader was wired without a mesh store at all).\nMachine-readable by class, never silent: consumers stay unavailable and\nretry, never fall back to treating the wrapped blob as key material.",
+          "members": []
         }
       ]
     },
