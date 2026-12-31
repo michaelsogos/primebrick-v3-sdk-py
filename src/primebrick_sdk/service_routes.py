@@ -269,7 +269,7 @@ def _with_synthesized_ctas(decl: dict, ops: list[dict], cta_by_op: dict) -> dict
         return None
     ns = meta.get("entities_ns") or "system"
     uid = meta.get("uid") or "uuid"
-    row, bulk = [], []
+    row, bulk, entity_level = [], [], []
     for op in ops:
         if op.get("crud_action"):
             continue
@@ -282,7 +282,16 @@ def _with_synthesized_ctas(decl: dict, ops: list[dict], cta_by_op: dict) -> dict
         chrome_err = validate_action_chrome(cta.get("icon"), cta.get("color"), cta.get("variant"))
         if chrome_err:
             raise Error(f'entity_op "{decl["entity_name"]}.{op["op"]}" cta: {chrome_err}')
-        if placement == "row":
+        if placement == "entity":
+            item = {
+                "action_name": op["op"], "translation_key": translation_key,
+                "icon": cta.get("icon"), "color": cta.get("color"), "variant": cta.get("variant"),
+                "required_permission": required_permission,
+                "require_step_up": cta.get("require_step_up", bool(getattr(route, "mfa", None))),
+                "confirm_key": cta.get("confirm_key"),
+            }
+            entity_level.append({k: v for k, v in item.items() if v is not None})
+        elif placement == "row":
             item = {
                 "action_name": op["op"], "translation_key": translation_key,
                 "icon": cta.get("icon"), "color": cta.get("color"), "variant": cta.get("variant"),
@@ -305,6 +314,7 @@ def _with_synthesized_ctas(decl: dict, ops: list[dict], cta_by_op: dict) -> dict
     table = dict(meta.get("table") or {})
     table["row_custom_actions"] = _merge_ctas(row, table.get("row_custom_actions"))
     table["bulk_custom_actions"] = _merge_ctas(bulk, table.get("bulk_custom_actions"))
+    table["entity_custom_actions"] = _merge_ctas(entity_level, table.get("entity_custom_actions"))
     return {**meta, "table": table}
 
 
@@ -363,7 +373,11 @@ def make_service_routes(input_decl: ServiceRoutesInput):
     for decl in router_configs:
         declared = {c["op"] for c in custom_ops.get(decl["entity_name"], [])}
         table = (decl.get("meta") or {}).get("table") or {}
-        for cta in list(table.get("row_custom_actions") or []) + list(table.get("bulk_custom_actions") or []):
+        for cta in (
+            list(table.get("row_custom_actions") or [])
+            + list(table.get("bulk_custom_actions") or [])
+            + list(table.get("entity_custom_actions") or [])
+        ):
             if cta["action_name"] not in declared:
                 raise Error(
                     f'makeServiceRoutes: entity "{decl["entity_name"]}" declares custom action "{cta["action_name"]}" '
