@@ -2,9 +2,15 @@
 contract. NATS `config.get` governed correlation-reply + `config.changed`
 broadcast, exactly as the TS reference:
 
-- fetch_shared_config is best-effort BY CONSTRUCTION: any failure (no
-  responders, timeout, reply error, undecodable frame) degrades to an empty
-  dict — a service must never crash because shared config is unavailable.
+- fetch_shared_config is TRI-STATE by contract (reference
+  shared-config.ts:204-242): a resolved dict — even an empty one — is
+  DOWNLOADED TRUTH (the BE answered and this is what it carries, deletions
+  included); None is FAILURE — timeout, no responder, transport error,
+  error envelope or absent payload: nothing was downloaded and the caller
+  MUST NOT treat it as configuration. The correct consumer reaction is to
+  keep the last known-good config: a failed fetch indistinguishable from
+  an empty config is exactly how the total-replacement holder silently
+  drops every security/telemetry/cache key until the next restart.
 - config.changed is an unqueued fire-and-forget broadcast: every service
   instance must receive it.
 """
@@ -23,12 +29,13 @@ CONFIG_CHANGED_SUBJECT = "config.changed"
 SHARED_CONFIG_TIMEOUT_MS = 5000
 
 
-async def fetch_shared_config(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any]:
+async def fetch_shared_config(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any] | None:
     """Fetch the BE-owned shared config through the governed correlation.
 
-    Best-effort: returns {} if the BE doesn't respond, times out or the
-    reply is an error envelope. The caller checks individual fields rather
-    than assuming the whole object is populated."""
+    Tri-state: the resolved dict is downloaded truth (even empty); None is
+    failure — no responder, timeout, transport error or an absent/non-dict
+    payload. The healthy responder always answers with a dict (possibly
+    empty), so a non-dict reply is never configuration truth either."""
     try:
         response = await call_nats(
             nc,
@@ -39,9 +46,9 @@ async def fetch_shared_config(nc: Any, key_provider: MessageKeyProvider) -> dict
         )
         if isinstance(response, dict):
             return response
-        return {}
+        return None
     except Exception:
-        return {}
+        return None
 
 
 async def subscribe_config_changed(

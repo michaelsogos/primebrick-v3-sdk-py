@@ -96,9 +96,14 @@ class ExplodingNats:
 
 
 class TestSharedConfigDx(unittest.TestCase):
-    def test_fetch_degrades_to_empty_on_any_wire_failure(self):
+    def test_fetch_tri_state_null_on_any_wire_failure(self):
+        # TRI-STATE contract (reference shared-config.ts:204-242): failure is
+        # None — silence — never an empty dict. `{}` is downloaded truth
+        # ("the BE answered and carries nothing"), None is "nothing was ever
+        # downloaded" — the consumer must distinguish the two states because
+        # only the empty dict authorizes replacing the last known-good.
         result = asyncio.run(fetch_shared_config(ExplodingNats(), object()))
-        self.assertEqual(result, {})
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":
