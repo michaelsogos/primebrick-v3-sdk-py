@@ -80,6 +80,7 @@ brick_enrollment — python port of the wave-3/4 module-certification
 | `build_enrollment_request` | `(manifest: dict[str, Any], keypair: dict[str, Any]) -> dict[str, Any]` | The ONE construction path — enforcement by construction: no caller can |
 | `enrollment_request` | `(payload: dict[str, Any], nc: Any, timeout_ms: int = 10000) -> dict[str, Any] \| None` | Raw core-NATS request on the hardcoded enrollment subject. NEVER routed |
 | `generate_runtime_keypair` | `() -> dict[str, Any]` |  |
+| `runtime_keypair_from_seed` | `(seed: bytes) -> dict[str, Any]` | Derive the full runtime keypair shape from a seed — the single producer |
 | `sign_certificate` | `(unsigned: dict[str, Any], cert_seed: bytes) -> dict[str, Any]` |  |
 | `sign_enrollment_pop` | `(unsigned: dict[str, Any], runtime_seed: bytes) -> str` |  |
 | `sign_service_payload` | `(payload: dict[str, Any], runtime_seed: bytes) -> str` | ed25519 over canonicalJson of the payload verbatim — every volatile |
@@ -694,6 +695,7 @@ Asyncio mirror of the reference holder. `current()` is None until the first succ
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
+| `load_or_generate_runtime_keypair` | `(state_dir: str \| None = None, module_code: str \| None = None) -> dict[str, Any]` | Load the persisted runtime identity from the brick private volume, or |
 | `read_brick_manifest` | `(cwd: str) -> dict[str, Any] \| None` | Read the signed brick manifest from the artifact root — the SAME |
 | `start_enrollment_loop` | `(manifest: dict[str, Any], nc: Any, module_tag: str) -> RuntimeIdentityHolder` |  |
 

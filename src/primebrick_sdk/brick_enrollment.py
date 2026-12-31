@@ -50,8 +50,11 @@ def _b64d(text: str) -> bytes:
 
 
 # ─── keypair generation — the private key never leaves the process ───────
-def generate_runtime_keypair() -> dict[str, Any]:
-    seed = os.urandom(32)
+def runtime_keypair_from_seed(seed: bytes) -> dict[str, Any]:
+    """Derive the full runtime keypair shape from a seed — the single producer
+    for both fresh generation and persistence adoption (wave-6 mirror): the
+    seed IS the identity, everything else is derived, never trusted from
+    storage. Mirror of runtimeKeypairFromSeed in the TS reference."""
     raw_pub = derive_public(seed)
     spki = _SPKI_ED25519_PREFIX + raw_pub
     return {
@@ -60,6 +63,10 @@ def generate_runtime_keypair() -> dict[str, Any]:
         "public_key_raw": raw_pub,
         "fingerprint": fingerprint_hex(raw_pub),
     }
+
+
+def generate_runtime_keypair() -> dict[str, Any]:
+    return runtime_keypair_from_seed(os.urandom(32))
 
 
 def spki_raw_public(spki_base64: str) -> bytes | None:
