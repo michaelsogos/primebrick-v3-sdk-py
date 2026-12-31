@@ -768,7 +768,7 @@ Shared config protocol — python port of the fabric config-resolution
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `fetch_shared_config` | `(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any]` | Fetch the BE-owned shared config through the governed correlation. |
+| `fetch_shared_config` | `(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any] \| None` | Fetch the BE-owned shared config through the governed correlation. |
 | `get_shared_config` | `() -> dict[str, Any]` | Mirror of the reference getSharedConfig: throws when uninitialized — |
 | `set_shared_config` | `(config: dict[str, Any]) -> None` | Populate the in-process shared-config cache — the boot sequence fills |
 | `subscribe_config_changed` | `(nc: Any, key_provider: MessageKeyProvider, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> Any` | Subscribe to config.changed broadcasts — unqueued, every instance |
