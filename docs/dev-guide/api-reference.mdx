@@ -69,6 +69,26 @@ Auth failure carrying the machine-readable internal code — the code is contrac
 |----------|-----------|-------------|
 | `verify_auth_gateway_resolved` | `(headers: Mapping[str, str], config: Mapping[str, Any]) -> dict[str, Any]` | Verify auth in GATEWAY-RESOLVED mode (microservices). No ports needed. |
 
+## `primebrick_sdk.brick_enrollment`
+
+brick_enrollment — python port of the wave-3/4 module-certification
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `artifact_hash_of_manifest` | `(manifest: dict[str, Any]) -> str` | sha256 hex of the canonical unsigned manifest — the artifact identity |
+| `author_fingerprint_of_manifest` | `(manifest: dict[str, Any]) -> str \| None` | sha256 hex of the raw embedded author key — matches the keygen output |
+| `build_enrollment_request` | `(manifest: dict[str, Any], keypair: dict[str, Any]) -> dict[str, Any]` | The ONE construction path — enforcement by construction: no caller can |
+| `enrollment_request` | `(payload: dict[str, Any], nc: Any, timeout_ms: int = 10000) -> dict[str, Any] \| None` | Raw core-NATS request on the hardcoded enrollment subject. NEVER routed |
+| `generate_runtime_keypair` | `() -> dict[str, Any]` |  |
+| `sign_certificate` | `(unsigned: dict[str, Any], cert_seed: bytes) -> dict[str, Any]` |  |
+| `sign_enrollment_pop` | `(unsigned: dict[str, Any], runtime_seed: bytes) -> str` |  |
+| `sign_service_payload` | `(payload: dict[str, Any], runtime_seed: bytes) -> str` | ed25519 over canonicalJson of the payload verbatim — every volatile |
+| `spki_raw_public` | `(spki_base64: str) -> bytes \| None` | Extract the raw 32-byte ed25519 key from the spki envelope — None on |
+| `verify_certificate_offline` | `(cert: dict[str, Any], kms_raw_public_key: bytes) -> bool` | Offline mathematical verification — the verifier needs NOTHING but |
+| `verify_enrollment_pop` | `(request: dict[str, Any]) -> bool` | Verify the pop against the very key being certified — extracted from |
+| `verify_manifest_signature` | `(manifest: dict[str, Any]) -> bool` | Gate-a math: the manifest signature must verify against the embedded |
+| `verify_service_payload_proof` | `(payload: dict[str, Any], payload_signature: str, certificate: dict[str, Any]) -> bool` | ONE of the two verification legs — the verifier must ALSO verify the |
+
 ## `primebrick_sdk.cache.cached_repository`
 
 with_cache — python port of primebrick-v3-sdk cached-repository.ts, the
@@ -657,6 +677,26 @@ Stable machine code surfaced in the RFC 7807 body — FE error handling keys off
 | `make_rpc_router` | `(routes: list[RpcRoute], deps: Mapping[str, Any] \| None = None) -> Callable[[HttpRequest, HttpResponse], Awaitable[bool]]` | Build a route handler from governed route declarations. Returns True |
 | `to_validation_error` | `(exc: BaseException) -> ValidationError` | Wrap a validator throw into a ValidationError. Schema validators dump |
 
+## `primebrick_sdk.runtime_identity`
+
+runtime_identity — python port of the wave-4 boot-time credential holder
+
+### `RuntimeIdentityHolder(manifest: dict[str, Any], nc: Any, module_tag: str) -> None`
+
+Asyncio mirror of the reference holder. `current()` is None until the first successful enrollment; `reenroll()` drops the identity and retries (mesh rotation: re-certify the SAME boot key against the new generation); `stop()` is shutdown hygiene.
+
+| Member | Signature | Description |
+|--------|-----------|-------------|
+| `current` | `(self) -> dict[str, Any] \| None` |  |
+| `reenroll` | `(self) -> None` | Mesh rotation hook: the certificate pins the generation at |
+| `start` | `(self) -> "'RuntimeIdentityHolder'"` | Fire the first attempt in the background — never blocks boot. |
+| `stop` | `(self) -> None` |  |
+
+| Function | Signature | Description |
+|----------|-----------|-------------|
+| `read_brick_manifest` | `(cwd: str) -> dict[str, Any] \| None` | Read the signed brick manifest from the artifact root — the SAME |
+| `start_enrollment_loop` | `(manifest: dict[str, Any], nc: Any, module_tag: str) -> RuntimeIdentityHolder` |  |
+
 ## `primebrick_sdk.secret_vault`
 
 SecretVaultReader — python port of the direct-DAL vault read contract.
@@ -697,7 +737,7 @@ The persistence double per golden invariants: content-truthful per query shape, 
 
 Service lifecycle registrar — python implementation of the fabric contract.
 
-### `ServiceRegistrar(nc: Any, key_provider: MessageKeyProvider, config: dict[str, Any], health_check: HealthCheckFn | None = None, *, pkg_name: str, capabilities: list[str] | None = None) -> None`
+### `ServiceRegistrar(nc: Any, key_provider: MessageKeyProvider, config: dict[str, Any], health_check: HealthCheckFn | None = None, *, pkg_name: str, capabilities: list[str] | None = None, identity_provider: Callable[[], dict[str, Any] | None] | None = None) -> None`
 
 Python mirror of the sdk ServiceRegistrar lifecycle boundary.
 
@@ -768,7 +808,7 @@ Shared config protocol — python port of the fabric config-resolution
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `fetch_shared_config` | `(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any]` | Fetch the BE-owned shared config through the governed correlation. |
+| `fetch_shared_config` | `(nc: Any, key_provider: MessageKeyProvider) -> dict[str, Any] \| None` | Fetch the BE-owned shared config through the governed correlation. |
 | `get_shared_config` | `() -> dict[str, Any]` | Mirror of the reference getSharedConfig: throws when uninitialized — |
 | `set_shared_config` | `(config: dict[str, Any]) -> None` | Populate the in-process shared-config cache — the boot sequence fills |
 | `subscribe_config_changed` | `(nc: Any, key_provider: MessageKeyProvider, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> Any` | Subscribe to config.changed broadcasts — unqueued, every instance |

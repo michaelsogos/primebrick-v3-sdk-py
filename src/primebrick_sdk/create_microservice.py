@@ -153,6 +153,11 @@ async def create_microservice(
 
     nc = await nats.connect(nats_url)
 
+    # wave-4 runtime certification — the holder cell lives ahead of the mesh
+    # rotation subscription so the re-enroll hook can reference it; the holder
+    # itself is created at registration time when the manifest is present.
+    runtime_identity_cell: dict[str, Any] = {"value": None}
+
     # 7b. vault rotation hints — metadata-only broadcast on the dedicated
     # subject: the correct consumer reaction is a direct-DAL re-read, never a
     # secret.get fetch. Unqueued broadcast: every instance must refresh its
@@ -193,6 +198,13 @@ async def create_microservice(
                 await mesh_sync_port()
             except Exception as sync_err:
                 logger.warn(f"mesh re-sync on rotation hint failed — watchdog converges: {sync_err}", {"tags": ["core", "fle"]})
+            # wave-4: the certificate pins the mesh generation at issuance —
+            # re-enroll the same boot key against the new generation (mirror
+            # of the reference re-enroll-on-rotation wiring). Absent holder
+            # (unsigned artifact) the hook is a no-op by construction.
+            holder = runtime_identity_cell.get("value")
+            if holder is not None:
+                holder.reenroll()
 
         await nc.subscribe("galahad.rotation_committed", cb=_on_mesh_rotation)
         await nc.subscribe("galahad.rotation_retired", cb=_on_mesh_rotation)
@@ -336,6 +348,24 @@ async def create_microservice(
         registrar_endpoints["entities"] = entities
     registrar_endpoints["events"] = {"emits": event_emits}
 
+    # wave-4 runtime certification (arch-module-certification §11, mirror of
+    # the reference create-microservice wiring): read the signed brick manifest
+    # from the artifact root — absent means unsigned artifact, observe-mode by
+    # construction and nothing else happens. Present: the self-healing
+    # enrollment loop starts in the background (never blocks boot, retries
+    # while galahad is down, stops on typed rejection) and the registrar
+    # receives the identity provider — registration and heartbeat carry the
+    # proof the moment the certificate lands.
+    from .runtime_identity import read_brick_manifest, start_enrollment_loop
+
+    brick_manifest = read_brick_manifest(os.getcwd())
+    identity_provider = None
+    if brick_manifest is not None:
+        holder = start_enrollment_loop(brick_manifest, nc, service_name)
+        runtime_identity_cell["value"] = holder
+        identity_provider = holder.current
+        shutdown.add_cleanup(lambda: holder.stop())
+
     registrar = ServiceRegistrar(
         nc,
         provider,
@@ -359,6 +389,7 @@ async def create_microservice(
         },
         registrar_health,
         pkg_name=f"primebrick-{service_name}",
+        identity_provider=identity_provider,
     )
     try:
         await registrar.register()
