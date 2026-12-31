@@ -2214,13 +2214,13 @@
     },
     {
       "name": "primebrick_sdk.shared_config",
-      "docstring": "Shared config protocol — python port of the fabric config-resolution\ncontract. NATS `config.get` governed correlation-reply + `config.changed`\nbroadcast, exactly as the TS reference:\n\n- fetch_shared_config is best-effort BY CONSTRUCTION: any failure (no\n  responders, timeout, reply error, undecodable frame) degrades to an empty\n  dict — a service must never crash because shared config is unavailable.\n- config.changed is an unqueued fire-and-forget broadcast: every service\n  instance must receive it.",
+      "docstring": "Shared config protocol — python port of the fabric config-resolution\ncontract. NATS `config.get` governed correlation-reply + `config.changed`\nbroadcast, exactly as the TS reference:\n\n- fetch_shared_config is TRI-STATE by contract (reference\n  shared-config.ts:204-242): a resolved dict — even an empty one — is\n  DOWNLOADED TRUTH (the BE answered and this is what it carries, deletions\n  included); None is FAILURE — timeout, no responder, transport error,\n  error envelope or absent payload: nothing was downloaded and the caller\n  MUST NOT treat it as configuration. The correct consumer reaction is to\n  keep the last known-good config: a failed fetch indistinguishable from\n  an empty config is exactly how the total-replacement holder silently\n  drops every security/telemetry/cache key until the next restart.\n- config.changed is an unqueued fire-and-forget broadcast: every service\n  instance must receive it.",
       "symbols": [
         {
           "name": "fetch_shared_config",
           "kind": "function",
-          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider') -> 'dict[str, Any]'",
-          "docstring": "Fetch the BE-owned shared config through the governed correlation.\n\nBest-effort: returns {} if the BE doesn't respond, times out or the\nreply is an error envelope. The caller checks individual fields rather\nthan assuming the whole object is populated.",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider') -> 'dict[str, Any] | None'",
+          "docstring": "Fetch the BE-owned shared config through the governed correlation.\n\nTri-state: the resolved dict is downloaded truth (even empty); None is\nfailure — no responder, timeout, transport error or an absent/non-dict\npayload. The healthy responder always answers with a dict (possibly\nempty), so a non-dict reply is never configuration truth either.",
           "members": []
         },
         {
