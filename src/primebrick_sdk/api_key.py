@@ -8,6 +8,10 @@ Header contract:
   - `Authorization: ApiKey <key>`
   - `Authorization: Bearer <key>` — ONLY when the key starts with "pbk_"
 
+R3 actor grammar: the key identifies as `machine:<uuid>` — the namespaced
+actor family of the platform (system:<code>, machine:<uuid>) — never the
+legacy `apikey:` shape.
+
 Ordered taxonomy (the order IS the contract):
   missing header / wrong format / empty  → AUTH_API_KEY_MISSING
   unknown hash                           → AUTH_API_KEY_INVALID
@@ -70,12 +74,12 @@ async def verify_api_key(headers: Mapping[str, str], api_key_port: ApiKeyPort) -
 
     if record["is_system"]:
         return {
-            "id": "system",
-            "idp_code": f"apikey:{record['uuid']}",
+            "id": f"machine:{record['uuid']}",
+            "idp_code": f"machine:{record['uuid']}",
             "email": None,
             "name": record["name"],
             "roles": [],
-            "permissions": ["*"],  # bypasses all RBAC via is_system
+            "permissions": ["*"],  # operator god-mode lives in the `*` grant (wildcard match), never in the is_system flag
             "is_admin": False,
             "is_system": True,
             "idp_org": None,
@@ -83,8 +87,8 @@ async def verify_api_key(headers: Mapping[str, str], api_key_port: ApiKeyPort) -
         }
 
     return {
-        "id": f"apikey:{record['uuid']}",
-        "idp_code": f"apikey:{record['uuid']}",
+        "id": f"machine:{record['uuid']}",
+        "idp_code": f"machine:{record['uuid']}",
         "email": None,
         "name": record["name"],
         "roles": [],

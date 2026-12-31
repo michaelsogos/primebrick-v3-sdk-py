@@ -1,6 +1,7 @@
 {
   "pages": [
     "getting-started",
-    "microservice-anatomy"
+    "microservice-anatomy",
+    "api-reference"
   ]
 }

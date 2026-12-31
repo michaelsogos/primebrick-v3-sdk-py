@@ -181,3 +181,77 @@ class TestRpcRouteVocabularyEnforcement(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestEntityCustomActionsMerge(unittest.TestCase):
+    """Entity-level cta synthesis — the tri-array merge contract (reference
+    service-routes.ts:267-277,310): placement "entity" synthesizes into
+    entity_custom_actions with the exact wire shape, the key is ALWAYS
+    present in the composed table (even empty), authored entries merge per
+    action_name, and authored-without-backing dies at construction."""
+
+    def _synthesize(self, ops, decl_meta_table=None):
+        from primebrick_sdk.service_routes import _with_synthesized_ctas
+        decl = {
+            "entity_name": "fixture_item",
+            "meta": {"entities_ns": "fixture", "uid": "uuid", "table": decl_meta_table or {}},
+        }
+        return _with_synthesized_ctas(decl, ops, {})
+
+    def test_entity_placement_synthesizes_entity_custom_actions_exact_shape(self):
+        ops = [{
+            "op": "explore_files", "crud_action": False,
+            "permissions": ["fixture_item.list"],
+        }]
+        # placement lives on the cta bound through cta_by_op — direct bind:
+        from primebrick_sdk.service_routes import _with_synthesized_ctas
+        decl = {
+            "entity_name": "fixture_item",
+            "meta": {"entities_ns": "fixture", "uid": "uuid", "table": {}},
+        }
+        cta_by_op = {
+            "fixture_item:explore_files": {
+                "cta": {"placement": "entity", "icon": "folder", "color": "info"},
+                "route": None,
+            }
+        }
+        meta = _with_synthesized_ctas(decl, ops, cta_by_op)
+        table = meta["table"]
+        self.assertIn("entity_custom_actions", table)
+        self.assertEqual(len(table["entity_custom_actions"]), 1)
+        item = table["entity_custom_actions"][0]
+        self.assertEqual(item["action_name"], "explore_files")
+        self.assertEqual(item["translation_key"], "fixture.actions.explore_files")
+        # exact shape: never row/bulk-only keys on the entity level
+        for forbidden in ("row_key", "visible_on", "requires_selection", "disabled_when_deleted"):
+            self.assertNotIn(forbidden, item)
+        # and never synthesized into bulk by the catch-all
+        self.assertEqual(table.get("bulk_custom_actions"), [])
+
+    def test_entity_custom_actions_key_present_even_when_empty(self):
+        meta = self._synthesize([{
+            "op": "review", "crud_action": False, "permissions": [],
+        }])
+        self.assertIn("entity_custom_actions", meta["table"])
+        self.assertEqual(meta["table"]["entity_custom_actions"], [])
+
+    def test_authored_entity_custom_actions_merge_per_action_name(self):
+        ops = [{
+            "op": "explore_files", "crud_action": False, "permissions": [],
+        }]
+        from primebrick_sdk.service_routes import _with_synthesized_ctas
+        decl = {
+            "entity_name": "fixture_item",
+            "meta": {
+                "entities_ns": "fixture", "uid": "uuid",
+                "table": {"entity_custom_actions": [{"action_name": "explore_files", "icon": "custom-icon"}]},
+            },
+        }
+        cta_by_op = {"fixture_item:explore_files": {"cta": {"placement": "entity"}, "route": None}}
+        meta = _with_synthesized_ctas(decl, ops, cta_by_op)
+        items = meta["table"]["entity_custom_actions"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["icon"], "custom-icon")
+        # merge proof — the synthesized translation_key joins the authored
+        # entry; pass-through of the raw authored table can never carry it
+        self.assertEqual(items[0]["translation_key"], "fixture.actions.explore_files")
+

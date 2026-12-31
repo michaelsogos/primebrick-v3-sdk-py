@@ -41,6 +41,18 @@ STANDARD_OPS = [
     "restore.bulk", "duplicate.bulk", "update.bulk",
 ]
 
+# Tombstone (P8): the synchronous GET export is contract-dead — the death of
+# a contract must be stated, never leaked through routing internals. This is
+# the measured wire shape (fabric-spec entity-export-engine): exact 5-key
+# body in this exact key order, served as 405 problem+json.
+EXPORT_CHANNEL_MIGRATED_BODY = {
+    "type": "https://primebrick.io/errors/export-channel-migrated",
+    "title": "Export channel migrated",
+    "status": 405,
+    "detail": "The synchronous export stream is dead by design (P8 document-generation architecture): POST this same path — the export is generated asynchronously and delivered into your Downloads drive with a mail notification.",
+    "internal_code": "EXPORT_CHANNEL_MIGRATED",
+}
+
 @runtime_checkable
 class EntityServiceLike(Protocol):
     """python mirror of the TS `EntityServiceLike` contract (entity-router.ts:71)
@@ -493,26 +505,11 @@ def make_entity_router(config: dict) -> Callable:
     push("list", "GET", f"{base}/list", list_handler)
 
     async def export_handler(ctx):
-        # lazy import — the export engine carries openpyxl for the xlsx path;
-        # the router module itself must stay importable where the export
-        # dependency is absent (meta/list/CRUD never touch it).
-        from .entity_export import stream_entity_export
-
-        parsed = parse_bracket_query(_query_pairs(ctx["req"].query))
-        validator = (config.get("schemas") or {}).get("export_query")
-        q = validator(parsed) if validator else parsed
-        if q.get("file_type") not in ("csv", "xlsx", "html"):
-            raise ValidationError("Query param 'file_type' must be csv|xlsx|html")
-        await stream_entity_export(
-            {
-                "entity_name": entity_name,
-                "meta": config["meta"],
-                "stream": lambda qq: service.stream(qq),
-                "export": config.get("export"),
-            },
-            q,
-            ctx["res"],
-        )
+        # Without an explicit registration the path would fall into the
+        # `:uuid` route and die as a misleading malformed-uuid 400 — 405 with
+        # the pointer to the async channel is the honest lifecycle answer.
+        # Validation never runs on a dead route.
+        return {"_control": "response", "status": 405, "body": dict(EXPORT_CHANNEL_MIGRATED_BODY)}
 
     push("export", "GET", f"{base}/export", export_handler)
 

@@ -27,6 +27,8 @@ DEFAULT_HEADER_NAMES = {
     "roles": "x-user-roles",
     "idp_code": "x-user-idp-code",
     "idp_org": "x-user-idp-org",
+    "org_uuid": "x-user-org-uuid",
+    "team_uuids": "x-user-team-uuids",
     "idp_username": "x-user-idp-username",
     "permissions": "x-user-permissions",
     "is_admin": "x-user-is-admin",
@@ -41,6 +43,8 @@ _FIELDS = (
     "roles",
     "idp_code",
     "idp_org",
+    "org_uuid",
+    "team_uuids",
     "idp_username",
     "permissions",
     "is_admin",
@@ -72,6 +76,10 @@ def serialize_auth_user_to_headers(user: Mapping[str, Any], config: Mapping[str,
     headers[names["idp_code"]] = user.get("idp_code") or ""
     if user.get("idp_org"):
         headers[names["idp_org"]] = user["idp_org"]
+    if user.get("org_uuid"):
+        headers[names["org_uuid"]] = user["org_uuid"]
+    if user.get("team_uuids"):
+        headers[names["team_uuids"]] = ",".join(user["team_uuids"])
     if user.get("idp_username"):
         headers[names["idp_username"]] = user["idp_username"]
     headers[names["permissions"]] = ",".join(user.get("permissions") or [])
@@ -93,6 +101,7 @@ def deserialize_auth_user_from_headers(headers: Mapping[str, str], config: Mappi
 
     roles_str = headers.get(names["roles"]) or ""
     perms_str = headers.get(names["permissions"]) or ""
+    teams_str = headers.get(names["team_uuids"]) or ""
 
     # Reference-exact null/empty semantics: absent header decodes to None
     # (null), but a PRESENT empty header stays an empty string — the TS
@@ -108,6 +117,10 @@ def deserialize_auth_user_from_headers(headers: Mapping[str, str], config: Mappi
         "is_admin": headers.get(names["is_admin"]) == "true",
         "is_system": headers.get(names["is_system"]) == "true",
         "idp_org": headers.get(names["idp_org"]),
+        "org_uuid": headers.get(names["org_uuid"]),
+        # always-present list — empty when the header is absent, the split
+        # order on the wire is contract exactly like roles
+        "team_uuids": [t for t in teams_str.split(",") if t] if teams_str else [],
         "idp_username": headers.get(names["idp_username"]),
     }
     locale = headers.get(names["locale"])
