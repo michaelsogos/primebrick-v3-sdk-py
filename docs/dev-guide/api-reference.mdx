@@ -701,13 +701,17 @@ Asyncio mirror of the reference holder. `current()` is None until the first succ
 
 SecretVaultReader — python port of the direct-DAL vault read contract.
 
-### `SecretVaultReader(pool, schema: str)`
+### `SecretVaultReader(pool, schema: str, mesh_store=None)`
 
 Read-only access to vault generations. `pool` is structural: any object with an async `query(text, params)` returning a row-dict sequence — the owning DAL supplies it, this module never opens connections.
 
 | Member | Signature | Description |
 |--------|-----------|-------------|
 | `read_generations` | `(self, scope: str, name: str) -> dict \| None` |  |
+
+### `VaultUnwrapUnavailableError`
+
+Custody fail-closed violation (wave-5, FLE piece-11 ratified) — python mirror of the TS reference class. A wrapped row cannot be opened: the mesh root generation that sealed it is absent from the local RAM view (never synced, retired, or the reader was wired without a mesh store at all). Machine-readable by class, never silent: consumers stay unavailable and retry, never fall back to treating the wrapped blob as key material.
 
 ## `primebrick_sdk.service`
 
