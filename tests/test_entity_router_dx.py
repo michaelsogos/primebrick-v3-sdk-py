@@ -126,3 +126,39 @@ class TestExtendedOps(unittest.TestCase):
         with self.assertRaises(ValidationError) as cm:
             validate_check_exists_filters(meta, [{"field": "email", "op": "!=", "value": "x"}])
         self.assertIn("exact-match only", str(cm.exception))
+
+class TestExportTombstone(unittest.TestCase):
+    """P8 death contract — the synchronous GET export is dead by design.
+    The measured wire behavior (405 uniform on every probe, 404 when the
+    permission is absent, validation never running) is tribunal surface —
+    fabric-spec entity-export-engine harness, 34+1 cases. What the unit
+    seam pins is the tombstone artifact itself: exact keys, exact order,
+    exact values — one module-level constant, never a closure-copied
+    literal that can drift silently."""
+
+    def test_tombstone_body_exact_key_order_and_shape(self):
+        from primebrick_sdk.entity_router import EXPORT_CHANNEL_MIGRATED_BODY
+        self.assertEqual(
+            list(EXPORT_CHANNEL_MIGRATED_BODY.keys()),
+            ["type", "title", "status", "detail", "internal_code"],
+        )
+
+    def test_tombstone_body_exact_values(self):
+        from primebrick_sdk.entity_router import EXPORT_CHANNEL_MIGRATED_BODY
+        self.assertEqual(EXPORT_CHANNEL_MIGRATED_BODY["type"], "https://primebrick.io/errors/export-channel-migrated")
+        self.assertEqual(EXPORT_CHANNEL_MIGRATED_BODY["title"], "Export channel migrated")
+        self.assertEqual(EXPORT_CHANNEL_MIGRATED_BODY["status"], 405)
+        self.assertEqual(EXPORT_CHANNEL_MIGRATED_BODY["internal_code"], "EXPORT_CHANNEL_MIGRATED")
+        # the migration pointer is part of the contract — the user must be
+        # told where the channel went, never left with a bare refusal
+        self.assertIn("POST this same path", EXPORT_CHANNEL_MIGRATED_BODY["detail"])
+        self.assertIn("P8", EXPORT_CHANNEL_MIGRATED_BODY["detail"])
+
+    def test_sync_streaming_never_imported_on_the_dead_path(self):
+        """The dead route must not drag the sync streaming engine back in —
+        entity_router imports nothing from entity_export at module level."""
+        import primebrick_sdk.entity_router as er
+        import inspect
+        src = inspect.getsource(er)
+        self.assertNotIn("stream_entity_export", src)
+
