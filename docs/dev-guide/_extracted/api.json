@@ -138,6 +138,110 @@
       ]
     },
     {
+      "name": "primebrick_sdk.brick_enrollment",
+      "docstring": "brick_enrollment — python port of the wave-3/4 module-certification\nmachinery (arch-module-certification §9/§11), contract measured by\nprimebrick-v3-fabric-spec golden/brick-certification.\n\nThe anatomy (ratified Q1=B 2026-12-30): the brick generates its own runtime\nkeypair in-process — the private key NEVER moves. Only public data travels:\nthe signed brick manifest, the runtime public key, and the certificate the\nKMS issues after proof. The bootstrap channel is therefore a plaintext\ncore-NATS subject (ratified Q2=A): nothing secret ever transits; integrity\ncomes from ed25519 signatures, never from transport.\n\nMirror of primebrick-v3-sdk src/brick/enrollment.ts — same wire shapes,\nsame math, same governed-seam constants. Crypto primitives come from\nprimebrick_core.ed25519 (wave-1 conformance, byte-exact); canonical\nserialization from primebrick_core.canonical_json (wave-4 closeout\nconformance).",
+      "symbols": [
+        {
+          "name": "artifact_hash_of_manifest",
+          "kind": "function",
+          "signature": "(manifest: 'dict[str, Any]') -> 'str'",
+          "docstring": "sha256 hex of the canonical unsigned manifest — the artifact identity\npinned in installed_bricks at install time.",
+          "members": []
+        },
+        {
+          "name": "author_fingerprint_of_manifest",
+          "kind": "function",
+          "signature": "(manifest: 'dict[str, Any]') -> 'str | None'",
+          "docstring": "sha256 hex of the raw embedded author key — matches the keygen output\nthe author publishes out-of-band.",
+          "members": []
+        },
+        {
+          "name": "build_enrollment_request",
+          "kind": "function",
+          "signature": "(manifest: 'dict[str, Any]', keypair: 'dict[str, Any]') -> 'dict[str, Any]'",
+          "docstring": "The ONE construction path — enforcement by construction: no caller can\nbuild a valid unsigned-or-forgotten-pop request because the pop is not\noptional in the shape this returns.",
+          "members": []
+        },
+        {
+          "name": "enrollment_request",
+          "kind": "function",
+          "signature": "(payload: 'dict[str, Any]', nc: 'Any', timeout_ms: 'int' = 10000) -> 'dict[str, Any] | None'",
+          "docstring": "Raw core-NATS request on the hardcoded enrollment subject. NEVER routed\nthrough the message codec: nothing secret transits by design, and the\nuncertified brick has no bus keys yet — that circularity is exactly why\nthis seam exists. None means \"no answer\" — distinct from a typed\nrejection, so the caller tells dead-KMS apart from refused.\n\next-json on the wire: python ints are unbounded and revive as-is; the\nTS side reads them as bigint — the canonical signature math is\ninteger-type-agnostic exactly for this crossing.",
+          "members": []
+        },
+        {
+          "name": "generate_runtime_keypair",
+          "kind": "function",
+          "signature": "() -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "runtime_keypair_from_seed",
+          "kind": "function",
+          "signature": "(seed: 'bytes') -> 'dict[str, Any]'",
+          "docstring": "Derive the full runtime keypair shape from a seed — the single producer\nfor both fresh generation and persistence adoption (wave-6 mirror): the\nseed IS the identity, everything else is derived, never trusted from\nstorage. Mirror of runtimeKeypairFromSeed in the TS reference.",
+          "members": []
+        },
+        {
+          "name": "sign_certificate",
+          "kind": "function",
+          "signature": "(unsigned: 'dict[str, Any]', cert_seed: 'bytes') -> 'dict[str, Any]'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "sign_enrollment_pop",
+          "kind": "function",
+          "signature": "(unsigned: 'dict[str, Any]', runtime_seed: 'bytes') -> 'str'",
+          "docstring": "",
+          "members": []
+        },
+        {
+          "name": "sign_service_payload",
+          "kind": "function",
+          "signature": "(payload: 'dict[str, Any]', runtime_seed: 'bytes') -> 'str'",
+          "docstring": "ed25519 over canonicalJson of the payload verbatim — every volatile\nfield covered exactly as sent; mutation of any bit after signing kills\nthe proof.",
+          "members": []
+        },
+        {
+          "name": "spki_raw_public",
+          "kind": "function",
+          "signature": "(spki_base64: 'str') -> 'bytes | None'",
+          "docstring": "Extract the raw 32-byte ed25519 key from the spki envelope — None on\nany malformed input, never an exception (verifier semantics).",
+          "members": []
+        },
+        {
+          "name": "verify_certificate_offline",
+          "kind": "function",
+          "signature": "(cert: 'dict[str, Any]', kms_raw_public_key: 'bytes') -> 'bool'",
+          "docstring": "Offline mathematical verification — the verifier needs NOTHING but\nthe certificate and the KMS certification public key. Mismatch is\nboolean false, never an exception.",
+          "members": []
+        },
+        {
+          "name": "verify_enrollment_pop",
+          "kind": "function",
+          "signature": "(request: 'dict[str, Any]') -> 'bool'",
+          "docstring": "Verify the pop against the very key being certified — extracted from\nthe request's own spki envelope. Mismatch is boolean false.",
+          "members": []
+        },
+        {
+          "name": "verify_manifest_signature",
+          "kind": "function",
+          "signature": "(manifest: 'dict[str, Any]') -> 'bool'",
+          "docstring": "Gate-a math: the manifest signature must verify against the embedded\nauthor public key. Universal offline ed25519 — no KMS involved.\nMismatch is boolean false, NEVER an exception (contract).",
+          "members": []
+        },
+        {
+          "name": "verify_service_payload_proof",
+          "kind": "function",
+          "signature": "(payload: 'dict[str, Any]', payload_signature: 'str', certificate: 'dict[str, Any]') -> 'bool'",
+          "docstring": "ONE of the two verification legs — the verifier must ALSO verify the\ncertificate itself against the KMS key (verify_certificate_offline):\na valid signature under a forged certificate is worthless.",
+          "members": []
+        }
+      ]
+    },
+    {
       "name": "primebrick_sdk.cache",
       "docstring": "primebrick_sdk.cache — the cache plane: best-effort Redis caching for\nsingle-row entity reads, owned by the sdk exactly like the reference\n(primebrick-v3-sdk/src/cache/) — the DAL is never involved.",
       "symbols": []
@@ -1956,13 +2060,72 @@
       ]
     },
     {
+      "name": "primebrick_sdk.runtime_identity",
+      "docstring": "runtime_identity — python port of the wave-4 boot-time credential holder\n(arch-module-certification §11): the brick generates its runtime keypair\nin-process at boot, enrolls against galahad over the governed plaintext\nseam, and holds the resulting certificate in volatile memory — never\npersisted, never traveling. The identity feeds the registration and\nheartbeat signing: the certificate becomes the continuous credential of\nthe running service.\n\nSelf-heal doctrine (zero-instance): galahad may be down at cold boot —\nenrollment never blocks boot and never raises; the loop retries with a\nfixed cadence until the certificate lands, and re-enrolls when the mesh\nrotates (the certificate is pinned to the mesh generation at issuance).\nA typed rejection is a VERDICT, not a transient failure: the loop stops —\nretrying would re-audit the same rejection forever, and the audit row in\ngalahad already says exactly why.\n\nMirror of primebrick-v3-sdk src/brick/runtime-identity.ts.",
+      "symbols": [
+        {
+          "name": "RuntimeIdentityHolder",
+          "kind": "class",
+          "signature": "(manifest: 'dict[str, Any]', nc: 'Any', module_tag: 'str') -> 'None'",
+          "docstring": "Asyncio mirror of the reference holder. `current()` is None until the\nfirst successful enrollment; `reenroll()` drops the identity and retries\n(mesh rotation: re-certify the SAME boot key against the new generation);\n`stop()` is shutdown hygiene.",
+          "members": [
+            {
+              "name": "current",
+              "kind": "method",
+              "signature": "(self) -> 'dict[str, Any] | None'",
+              "docstring": ""
+            },
+            {
+              "name": "reenroll",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": "Mesh rotation hook: the certificate pins the generation at\nissuance — re-certify the same boot key against the new generation."
+            },
+            {
+              "name": "start",
+              "kind": "method",
+              "signature": "(self) -> \"'RuntimeIdentityHolder'\"",
+              "docstring": "Fire the first attempt in the background — never blocks boot."
+            },
+            {
+              "name": "stop",
+              "kind": "method",
+              "signature": "(self) -> 'None'",
+              "docstring": ""
+            }
+          ]
+        },
+        {
+          "name": "load_or_generate_runtime_keypair",
+          "kind": "function",
+          "signature": "(state_dir: 'str | None' = None, module_code: 'str | None' = None) -> 'dict[str, Any]'",
+          "docstring": "Load the persisted runtime identity from the brick private volume, or\ngenerate and persist it on first boot. Never raises: any filesystem\nfailure degrades to the ephemeral pre-wave behavior with a loud log —\nthe brick still certifies, it just forgets who it is at every boot.\nMirror of loadOrGenerateRuntimeKeypair in the TS reference.",
+          "members": []
+        },
+        {
+          "name": "read_brick_manifest",
+          "kind": "function",
+          "signature": "(cwd: 'str') -> 'dict[str, Any] | None'",
+          "docstring": "Read the signed brick manifest from the artifact root — the SAME\nconvention as the reference (process cwd is the service root in every\ndeployment geometry). Returns None when the artifact is unsigned: an\nunsigned artifact simply never certifies — observe-mode by construction.",
+          "members": []
+        },
+        {
+          "name": "start_enrollment_loop",
+          "kind": "function",
+          "signature": "(manifest: 'dict[str, Any]', nc: 'Any', module_tag: 'str') -> 'RuntimeIdentityHolder'",
+          "docstring": "",
+          "members": []
+        }
+      ]
+    },
+    {
       "name": "primebrick_sdk.secret_vault",
       "docstring": "SecretVaultReader — python port of the direct-DAL vault read contract.\n\nDriver note: psycopg paramstyle is `%s` — a mechanical driver-level rendering of\nthe same positional parameter contract (`$n` in the TS reference). The semantic\nstatement shape, parameter order and outcomes are the measured contract.\n\nConsumer services read the vault through direct DAL — never over NATS. The\nwriter rotation engine is BE-owned and out of scope for consumer SDKs: rows\nolder than the retention window no longer exist, so everything present\nbelongs to the live key window and readers need no policy knowledge.",
       "symbols": [
         {
           "name": "SecretVaultReader",
           "kind": "class",
-          "signature": "(pool, schema: str)",
+          "signature": "(pool, schema: str, mesh_store=None)",
           "docstring": "Read-only access to vault generations. `pool` is structural: any object\nwith an async `query(text, params)` returning a row-dict sequence — the\nowning DAL supplies it, this module never opens connections.",
           "members": [
             {
@@ -1972,6 +2135,13 @@
               "docstring": ""
             }
           ]
+        },
+        {
+          "name": "VaultUnwrapUnavailableError",
+          "kind": "class",
+          "signature": "",
+          "docstring": "Custody fail-closed violation (wave-5, FLE piece-11 ratified) — python\nmirror of the TS reference class. A wrapped row cannot be opened: the mesh\nroot generation that sealed it is absent from the local RAM view (never\nsynced, retired, or the reader was wired without a mesh store at all).\nMachine-readable by class, never silent: consumers stay unavailable and\nretry, never fall back to treating the wrapped blob as key material.",
+          "members": []
         }
       ]
     },
@@ -2064,7 +2234,7 @@
         {
           "name": "ServiceRegistrar",
           "kind": "class",
-          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', config: 'dict[str, Any]', health_check: 'HealthCheckFn | None' = None, *, pkg_name: 'str', capabilities: 'list[str] | None' = None) -> 'None'",
+          "signature": "(nc: 'Any', key_provider: 'MessageKeyProvider', config: 'dict[str, Any]', health_check: 'HealthCheckFn | None' = None, *, pkg_name: 'str', capabilities: 'list[str] | None' = None, identity_provider: 'Callable[[], dict[str, Any] | None] | None' = None) -> 'None'",
           "docstring": "Python mirror of the sdk ServiceRegistrar lifecycle boundary.\n\nPackage identity is explicit in python: auto-deriving package.json is a\nTypeScript ergonomics detail, while the contractual surface is the payload\nshape. `config` uses the snake_case wire vocabulary of this package.",
           "members": [
             {

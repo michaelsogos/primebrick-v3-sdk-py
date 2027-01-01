@@ -140,7 +140,16 @@ async def create_microservice(
     # The process-level singleton is set UNCONDITIONALLY exactly like the
     # reference — the reactive debounced self-heal closes the gap on first
     # traffic through the one shared injection point.
-    reader = SecretVaultReader(dal_pool(), "system")
+    # wave-5 custody: the reader carries a live mesh RAM view — raw rows pass
+    # through unchanged (graduation window), wrapped rows open in memory and
+    # never anywhere else. The store is empty here (redis wires at step 8):
+    # the post-redis sync below fills it and the provider re-reads then —
+    # the boot-tolerant refresh already absorbs the gap. Mirror of the
+    # reference create-microservice.ts fabric-key mesh wiring.
+    from .kms_mesh import MeshRootStore
+
+    fabric_key_mesh_store = MeshRootStore()
+    reader = SecretVaultReader(dal_pool(), "system", mesh_store=fabric_key_mesh_store)
     provider = MessageKeyProvider(lambda: reader.read_generations("global", "service_message_key_material"))
     try:
         await provider.refresh()
@@ -152,6 +161,11 @@ async def create_microservice(
     import nats
 
     nc = await nats.connect(nats_url)
+
+    # wave-4 runtime certification — the holder cell lives ahead of the mesh
+    # rotation subscription so the re-enroll hook can reference it; the holder
+    # itself is created at registration time when the manifest is present.
+    runtime_identity_cell: dict[str, Any] = {"value": None}
 
     # 7b. vault rotation hints — metadata-only broadcast on the dedicated
     # subject: the correct consumer reaction is a direct-DAL re-read, never a
@@ -193,6 +207,13 @@ async def create_microservice(
                 await mesh_sync_port()
             except Exception as sync_err:
                 logger.warn(f"mesh re-sync on rotation hint failed — watchdog converges: {sync_err}", {"tags": ["core", "fle"]})
+            # wave-4: the certificate pins the mesh generation at issuance —
+            # re-enroll the same boot key against the new generation (mirror
+            # of the reference re-enroll-on-rotation wiring). Absent holder
+            # (unsigned artifact) the hook is a no-op by construction.
+            holder = runtime_identity_cell.get("value")
+            if holder is not None:
+                holder.reenroll()
 
         await nc.subscribe("galahad.rotation_committed", cb=_on_mesh_rotation)
         await nc.subscribe("galahad.rotation_retired", cb=_on_mesh_rotation)
@@ -236,6 +257,53 @@ async def create_microservice(
                 logger.warn(f"Redis connection failed — mesh sync stays fail-closed: {redis_err}", {"tags": ["core"]})
     except Exception:
         pass
+
+    # 8b. wave-5 custody — mesh sync for the fabric-key reader as soon as the
+    # redis rendezvous is reachable (mirror of the reference post-cache sync
+    # in create-microservice.ts). Write-capable ports when the pool exposes
+    # the raw connection: the collective-memory watchdog keeps the view
+    # convergent for the process lifetime. Tolerant by construction: no
+    # redis/no mesh yet = raw rows still read fine, wrapped rows retry at
+    # the next sync occasion (rotation hint or brick-owned re-sync).
+    try:
+        from .redis_client import get_redis_client
+
+        redis = get_redis_client()
+        if redis is not None:
+            from .kms_mesh import anchor_exists_pg, max_anchor_generation_pg, sync_mesh_from_infra
+
+            raw_conn = getattr(dal_pool(), "raw", None)
+
+            def _run_fabric_key_mesh_sync():
+                def pg_execute(sql, params):
+                    cur = raw_conn.execute(sql, params)
+                    if cur.description is None:
+                        return []
+                    cols = [d.name if hasattr(d, "name") else d[0] for d in cur.description]
+                    return [dict(zip(cols, row)) for row in cur.fetchall()]
+
+                ports = {}
+                if raw_conn is not None:
+                    ports["redis_set_nx"] = lambda key, value: bool(redis.set(key, value, nx=True))
+                    ports["max_anchor_generation"] = lambda: max_anchor_generation_pg(pg_execute)
+                    anchor_probe = lambda: anchor_exists_pg(pg_execute)
+                else:
+                    anchor_probe = lambda: False
+                return sync_mesh_from_infra(
+                    fabric_key_mesh_store,
+                    lambda key: redis.get(key),
+                    anchor_probe,
+                    **ports,
+                )
+
+            outcome = await asyncio.to_thread(_run_fabric_key_mesh_sync)
+            logger.done(f"fabric-key mesh sync resolved: {outcome.get('action', outcome)}", {"tags": ["core"]})
+            try:
+                await provider.refresh()
+            except Exception:
+                pass
+    except Exception as mesh_err:
+        logger.warn(f"fabric-key mesh sync degraded at boot — cadence/hint convergence applies: {mesh_err}", {"tags": ["core"]})
 
     # 9. health assembly — db + nats checks; migration health is reported
     # on the heartbeat channel (measured: /health checks stay db+nats).
@@ -336,6 +404,24 @@ async def create_microservice(
         registrar_endpoints["entities"] = entities
     registrar_endpoints["events"] = {"emits": event_emits}
 
+    # wave-4 runtime certification (arch-module-certification §11, mirror of
+    # the reference create-microservice wiring): read the signed brick manifest
+    # from the artifact root — absent means unsigned artifact, observe-mode by
+    # construction and nothing else happens. Present: the self-healing
+    # enrollment loop starts in the background (never blocks boot, retries
+    # while galahad is down, stops on typed rejection) and the registrar
+    # receives the identity provider — registration and heartbeat carry the
+    # proof the moment the certificate lands.
+    from .runtime_identity import read_brick_manifest, start_enrollment_loop
+
+    brick_manifest = read_brick_manifest(os.getcwd())
+    identity_provider = None
+    if brick_manifest is not None:
+        holder = start_enrollment_loop(brick_manifest, nc, service_name)
+        runtime_identity_cell["value"] = holder
+        identity_provider = holder.current
+        shutdown.add_cleanup(lambda: holder.stop())
+
     registrar = ServiceRegistrar(
         nc,
         provider,
@@ -359,6 +445,7 @@ async def create_microservice(
         },
         registrar_health,
         pkg_name=f"primebrick-{service_name}",
+        identity_provider=identity_provider,
     )
     try:
         await registrar.register()

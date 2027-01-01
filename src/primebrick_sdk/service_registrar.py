@@ -20,6 +20,7 @@ from primebrick_core.fabric_crypto import open_envelope
 
 from .nats_events import MessageKeyProvider, seal_message
 from .instance_identity import get_instance_id
+from .brick_enrollment import sign_service_payload
 
 SERVICE_SUBJECTS = {
     "REGISTER": "service.register",
@@ -152,10 +153,12 @@ class ServiceRegistrar:
         *,
         pkg_name: str,
         capabilities: list[str] | None = None,
+        identity_provider: Callable[[], dict[str, Any] | None] | None = None,
     ) -> None:
         self._nc = nc
         self._key_provider = key_provider
         self._health_check = health_check
+        self._identity_provider = identity_provider
         self._pkg_name = pkg_name
         self._capabilities = capabilities
         self.config = {
@@ -173,6 +176,26 @@ class ServiceRegistrar:
         if self._health_check is not None:
             return await _maybe_await(self._health_check())
         return {"http_healthy": True, "checks": {}}
+
+    def _attach_proof(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Wave-4 proof attachment — the ONE seam where certification enters
+        the wire (mirror of the TS reference attachProof). The payload is
+        signed verbatim BEFORE the proof fields are added; the verifier
+        strips exactly certificate+payload_signature and verifies the rest
+        byte-for-byte. Absent identity (unsigned artifact or enrollment
+        still in flight) the payload travels unsigned — observe-mode by
+        construction, the gate decision lives in the verifier never here."""
+        if self._identity_provider is None:
+            return payload
+        identity = self._identity_provider()
+        if identity is None:
+            return payload
+        signature = sign_service_payload(dict(payload), identity["seed"])
+        return {
+            **payload,
+            "certificate": identity["certificate"],
+            "payload_signature": signature,
+        }
 
     def _base_payload(self, verdict: dict[str, Any]) -> dict[str, Any]:
         cfg = self.config
@@ -235,7 +258,7 @@ class ServiceRegistrar:
             payload["code_source"] = cfg.get("code_source")
         if cfg.get("licensing") is not None:
             payload["licensing"] = cfg.get("licensing")
-        return payload
+        return self._attach_proof(payload)
 
     async def register(self) -> None:
         """Register through service.register request/reply, retrying forever
@@ -305,7 +328,7 @@ class ServiceRegistrar:
                 self._nc,
                 self._key_provider,
                 SERVICE_SUBJECTS["HEARTBEAT"],
-                self._base_payload(verdict),
+                self._attach_proof(self._base_payload(verdict)),
             )
         except Exception as exc:
             logger.error(f"Heartbeat error for {self.config.get('service_code') or self.config.get('code')}: {exc}")
